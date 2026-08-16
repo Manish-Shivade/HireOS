@@ -11,6 +11,8 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3000
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-claude-sonnet-5}
     expose:
       - "3000"
     networks:
