@@ -33,7 +33,7 @@ HEALTH=$(curl -s -o /dev/null -w "%{http_code}" http://localhost/health)
 
 if [ "$HEALTH" == "200" ]; then
     echo -e "${GREEN}✅ HireOS is live! Health check passed.${NC}"
-    echo -e "${GREEN}🌐 Access it at: http://<YOUR_SERVER_IP>${NC}"
+    echo -e "${GREEN}🌐 Access it at: http://\${HIREOS_HOST:-<your-server-ip-or-domain>}${NC}"
 else
     echo -e "${RED}❌ Health check failed (HTTP $HEALTH). Check logs:${NC}"
     echo -e "${RED}   docker-compose logs${NC}"
