@@ -26,6 +26,23 @@ module.exports = [
     },
   },
   {
+    files: ['extension/**/*.js'],
+    languageOptions: {
+      ecmaVersion: 2023,
+      sourceType: 'script',
+      globals: {
+        ...globals.browser,
+        chrome: 'readonly',
+      },
+    },
+    rules: {
+      'no-unused-vars': ['error', { argsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' }],
+      'no-empty': ['error', { allowEmptyCatch: true }],
+      eqeqeq: ['warn', 'always'],
+      'prefer-const': 'warn',
+    },
+  },
+  {
     files: ['public/app.js'],
     languageOptions: {
       ecmaVersion: 2023,

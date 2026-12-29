@@ -2492,6 +2492,19 @@ document.addEventListener('DOMContentLoaded', async () => {
     } catch (err) { toast(err.message, true); }
     e.target.value = '';
   };
+  const btnBm = $('btnCopyBookmarklet');
+  if (btnBm) {
+    btnBm.onclick = async () => {
+      const origin = window.location.origin;
+      const code = `javascript:window.open(${JSON.stringify(origin + '/?capture=')}+encodeURIComponent(location.href),'_blank')`;
+      try {
+        await navigator.clipboard.writeText(code);
+        toast('Bookmarklet copied! Paste it as the URL of a new browser bookmark.');
+      } catch {
+        openModal('1-Click Capture Bookmarklet', `<p class="hint">Create a new browser bookmark and paste this code into its URL field:</p><textarea readonly style="width:100%;min-height:80px;font-family:monospace;font-size:12px;">${esc(code)}</textarea>`);
+      }
+    };
+  }
   const btnNotifs = $('btnEnableNotifs');
   if (btnNotifs) {
     const syncNotifBtn = () => {
@@ -2808,7 +2821,19 @@ async function boot() {
       return;
     }
     const prefs = loadLayoutPrefs();
-    switchView(prefs.defaultView || 'portals');
+    const captureUrl = new URLSearchParams(window.location.search).get('capture');
+    if (captureUrl) {
+      window.history.replaceState({}, '', window.location.pathname);
+      switchView('leads');
+      $('btnImportUrl').click();
+      setTimeout(() => {
+        const inp = $('impUrl');
+        if (inp) { inp.value = captureUrl; inp.focus(); }
+      }, 40);
+      toast('Captured job URL — click Fetch Details to import!');
+    } else {
+      switchView(prefs.defaultView || 'portals');
+    }
   } catch (e) {
     if (e.message !== 'Unauthorized') toast(e.message, true);
   }

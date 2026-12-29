@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Save to HireOS</title>
+  <style>
+    body { width: 320px; margin: 0; padding: 12px; font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; }
+    h1 { margin: 0 0 8px; font-size: 15px; display: flex; justify-content: space-between; align-items: center; }
+    label { display: block; font-size: 11px; color: #94a3b8; margin: 8px 0 3px; }
+    input, textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; border: 1px solid #334155; background: #1e293b; color: #f8fafc; font-size: 12px; }
+    textarea { min-height: 58px; resize: vertical; }
+    .row { display: flex; gap: 6px; margin-top: 10px; }
+    button { flex: 1; padding: 7px 8px; border: 0; border-radius: 6px; font-weight: 600; font-size: 12px; cursor: pointer; }
+    .primary { background: #2563eb; color: #fff; }
+    .secondary { background: #334155; color: #e2e8f0; }
+    #status { margin-top: 8px; font-size: 11.5px; color: #93c5fd; }
+    #status.err { color: #fca5a5; }
+    details { margin-top: 10px; font-size: 11px; color: #94a3b8; }
+    summary { cursor: pointer; }
+  </style>
+</head>
+<body>
+  <h1><span>HireOS Capture</span><span style="font-size:11px;color:#60a5fa;">v1.0</span></h1>
+  <label for="role">Role / Title</label>
+  <input id="role" type="text" placeholder="Senior SRE" />
+  <label for="company">Company</label>
+  <input id="company" type="text" placeholder="Acme Corp" />
+  <label for="url">Job URL</label>
+  <input id="url" type="url" />
+  <label for="jd">Job Description Snippet</label>
+  <textarea id="jd" placeholder="Auto-extracted from page…"></textarea>
+  <div class="row">
+    <button type="button" class="primary" id="btnSaveLead">Save to Leads</button>
+    <button type="button" class="secondary" id="btnSaveApp">Save to Applied</button>
+  </div>
+  <div id="status"></div>
+  <details>
+    <summary>HireOS Server Settings</summary>
+    <label for="serverUrl">Server URL</label>
+    <input id="serverUrl" type="url" value="http://localhost:3000" />
+    <label for="token">HIREOS_TOKEN (optional)</label>
+    <input id="token" type="password" placeholder="Leave blank if auth disabled" />
+  </details>
+  <script src="popup.js"></script>
+</body>
+</html>
