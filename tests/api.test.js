@@ -450,3 +450,75 @@ test('CV upload parser handles TXT and DOCX roundtrip, and job URL importer pars
     await srv.close();
   }
 });
+
+test('5 unique intelligence features: landmines, autopsy injection, ROI, ghost rates, role drift & offer brief', async () => {
+  const srv = await startTestServer();
+  try {
+    // Profile deliberately includes unbacked skill "Kafka" and absolute claim "100% uptime"
+    const p = structuredClone(SAMPLE_PROFILE);
+    p.skills.push({ label: 'Streaming', details: 'Kafka' });
+    p.experience[0].highlights.push('Delivered 100% uptime across every cluster.');
+    await srv.req('PUT', '/api/profile/master', { data: p });
+
+    // 1. Interview Landmine Check
+    const land = await srv.req('POST', '/api/cv/landmines', { profile: p, jobDescription: SAMPLE_JD });
+    assert.equal(land.status, 200);
+    assert.ok(land.json.nakedSkills.includes('Kafka'));
+    assert.ok(land.json.landmines.some((l) => l.category === 'extreme_claim'));
+    assert.ok(land.json.riskScore > 0);
+
+    // 2. Interview Autopsy -> auto-injected into next prep kit
+    const app1 = await srv.req('POST', '/api/applications', {
+      company: 'Stripe', role: 'Senior SRE', source: 'Greenhouse', status: 'interviewing',
+      workMode: 'remote', salaryRange: '$180k - $200k', jobDescription: SAMPLE_JD,
+    });
+    await srv.req('PATCH', `/api/applications/${app1.json.id}`, {
+      minutesSpent: 45,
+      interviewReality: { actualTitle: 'SRE', actualWorkMode: 'hybrid', actualSalaryRange: '$150k' },
+    });
+    const app2 = await srv.req('POST', '/api/applications', {
+      company: 'Datadog', role: 'Staff SRE', source: 'Greenhouse', status: 'offer',
+      workMode: 'remote', salaryRange: '$190k', jobDescription: SAMPLE_JD,
+    });
+    await srv.req('POST', '/api/applications', {
+      company: 'SlowCorp', role: 'SRE', source: 'Workday', status: 'ghosted',
+      jobDescription: SAMPLE_JD,
+    });
+
+    const aut = await srv.req('POST', '/api/autopsies', {
+      applicationId: app1.json.id,
+      company: 'Stripe',
+      topic: 'Kubernetes DNS',
+      question: 'Explain ndots:5 in CoreDNS',
+      confidence: 1,
+    });
+    assert.equal(aut.status, 201);
+
+    const prep = await srv.req('POST', `/api/applications/${app2.json.id}/interview-prep`);
+    assert.equal(prep.status, 200);
+    assert.ok(prep.json.weakSpotDrills.some((d) => d.topic === 'Kubernetes DNS'));
+
+    // 3. ROI Analyzer
+    const roi = await srv.req('GET', '/api/intelligence/roi');
+    assert.equal(roi.status, 200);
+    assert.ok(roi.json.bySource.some((s) => s.key === 'Greenhouse' && s.callbackRatePct === 100));
+
+    // 4. Ghost-Rate Memory
+    const ghost = await srv.req('GET', '/api/intelligence/ghost-rates');
+    assert.equal(ghost.status, 200);
+    assert.ok(ghost.json.byCompany.some((c) => c.key === 'SlowCorp' && c.ghostRatePct === 100));
+
+    // 5. Role-Drift & Competing-Offer Brief
+    const drift = await srv.req('GET', `/api/applications/${app1.json.id}/drift`);
+    assert.equal(drift.status, 200);
+    assert.equal(drift.json.drift.severity, 'high');
+    assert.ok(drift.json.drift.flags.length >= 2);
+
+    const brief = await srv.req('GET', '/api/intelligence/offer-brief');
+    assert.equal(brief.status, 200);
+    assert.equal(brief.json.hasLeverage, true);
+    assert.equal(brief.json.activeCount, 2);
+  } finally {
+    await srv.close();
+  }
+});

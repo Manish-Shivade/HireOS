@@ -66,6 +66,7 @@ function switchView(view) {
   document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
   if (view === 'dashboard') loadDashboard();
+  if (view === 'insights') loadInsights();
   if (view === 'portals') loadPortals();
   if (view === 'pipeline') loadPipeline();
   if (view === 'leads') loadLeads();
@@ -278,6 +279,7 @@ const NAV_LABELS = {
   guide: 'Guide',
   settings: 'Settings',
   dashboard: 'Dashboard',
+  insights: 'Insights',
   pipeline: 'Applied',
   studio: 'CV Studio',
 };
@@ -295,7 +297,7 @@ const DASH_SECTION_LABELS = {
 const DEFAULT_LAYOUT_PREFS = {
   sidebar: false,
   defaultView: 'portals',
-  navOrder: ['portals', 'leads', 'contacts', 'guide', 'settings', 'dashboard', 'pipeline', 'studio'],
+  navOrder: ['portals', 'leads', 'contacts', 'guide', 'settings', 'dashboard', 'insights', 'pipeline', 'studio'],
   dashOrder: ['kpis', 'profileScore', 'funnel', 'goals', 'topOpps', 'interviews', 'alerts'],
   dashHidden: [],
 };
@@ -568,9 +570,12 @@ async function openAppDrawer(id) {
   const a = await api(`/api/applications/${id}`);
   $('drawerTitle').textContent = `${a.role} — ${a.company}`;
   const b = a.scoreBreakdown || {};
+  const driftData = await api(`/api/applications/${id}/drift`).catch(() => ({ drift: { severity: 'none', flags: [] } }));
+  const reality = a.interviewReality || {};
   $('drawerBody').innerHTML = `
     <div class="btn-row" style="margin-bottom:12px;">
       <select id="dwStatus" style="width:auto;">${APP_STATUSES.map((s) => `<option value="${s}" ${a.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+      <label class="hint" style="margin:0;display:flex;align-items:center;gap:4px;">Mins:<input id="dwMinutes" type="number" min="1" value="${a.minutesSpent || 20}" style="width:68px;padding:4px 6px;" /></label>
       <button class="btn btn-sm btn-secondary" id="dwRescore">Re-score</button>
       <button class="btn btn-sm btn-primary" id="dwTailorCv">Generate / Edit CV</button>
       <button class="btn btn-sm btn-danger" id="dwDelete">Delete</button>
@@ -609,6 +614,24 @@ async function openAppDrawer(id) {
     </div>
 
     <div class="card">
+      <div class="card-head">
+        <h3>Role-Drift Check (Applied vs Interview)</h3>
+        <span class="badge ${driftData.drift.severity === 'high' ? 'badge-red' : driftData.drift.severity === 'low' ? 'badge-amber' : 'badge-green'}">${esc(driftData.drift.severity)}</span>
+      </div>
+      ${driftData.drift.flags.length ? `<div class="warning-box">${driftData.drift.flags.map((f) => `<div>• ${esc(f)}</div>`).join('')}</div>` : ''}
+      <div class="grid-2">
+        <input id="dwActTitle" placeholder="Actual title mentioned" value="${esc(reality.actualTitle || '')}" />
+        <input id="dwActSal" placeholder="Actual salary mentioned" value="${esc(reality.actualSalaryRange || '')}" />
+        <input id="dwActMode" placeholder="Actual mode (remote/hybrid/onsite)" value="${esc(reality.actualWorkMode || '')}" />
+        <input id="dwActFlag" placeholder="Bait-and-switch / red-flag note" value="${esc(reality.redFlagNotes || '')}" />
+      </div>
+      <div class="btn-row" style="margin-top:6px;">
+        <button class="btn btn-sm btn-secondary" id="dwSaveDrift">Save Reality Check</button>
+        <button class="btn btn-sm btn-ghost" id="dwLogAutopsy">+ Log Stumbled Question</button>
+      </div>
+    </div>
+
+    <div class="card">
       <h3>Activity Timeline</h3>
       <div class="btn-row" style="margin-bottom:8px;">
         <input type="text" id="dwNoteInput" placeholder="Add a quick note…" style="flex:1;" />
@@ -625,6 +648,26 @@ async function openAppDrawer(id) {
     loadPipeline();
     openAppDrawer(id);
   };
+  $('dwMinutes').onchange = async (e) => {
+    await api(`/api/applications/${id}`, { method: 'PATCH', body: JSON.stringify({ minutesSpent: Number(e.target.value) || 20 }) });
+    toast('Effort minutes updated for ROI tracking');
+  };
+  $('dwSaveDrift').onclick = async () => {
+    await api(`/api/applications/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        interviewReality: {
+          actualTitle: $('dwActTitle').value.trim(),
+          actualSalaryRange: $('dwActSal').value.trim(),
+          actualWorkMode: $('dwActMode').value.trim(),
+          redFlagNotes: $('dwActFlag').value.trim(),
+        },
+      }),
+    });
+    toast('Role-drift reality check saved');
+    openAppDrawer(id);
+  };
+  $('dwLogAutopsy').onclick = () => openAutopsyModal(id, a.company);
   $('dwRescore').onclick = async () => {
     await api(`/api/applications/${id}/score`, { method: 'POST' });
     toast('Application re-scored');
@@ -697,8 +740,107 @@ async function openAppDrawer(id) {
   });
 }
 
+// ─── Unique Career Insights ──────────────────────────────
+async function loadInsights() {
+  const [roi, ghost, aut, brief] = await Promise.all([
+    api('/api/intelligence/roi'),
+    api('/api/intelligence/ghost-rates'),
+    api('/api/autopsies'),
+    api('/api/intelligence/offer-brief'),
+  ]);
+
+  $('roiBox').innerHTML = `
+    <div class="insights-box">${(roi.insights || []).map((i) => `<div>• ${esc(i)}</div>`).join('')}</div>
+    <p class="hint"><strong>Total logged effort:</strong> ${roi.totalHoursSpent} hrs across ${roi.totalApplications} application(s)</p>
+    <h4 style="margin:8px 0 4px;font-size:12.5px;">By Source</h4>
+    ${roi.bySource.length ? `<table><thead><tr><th>Source</th><th>Apps</th><th>Hrs</th><th>Callback</th><th>/Hr</th></tr></thead><tbody>${roi.bySource.map((r) => `<tr><td>${esc(r.key)}</td><td>${r.applied}</td><td>${r.hours}</td><td>${r.callbackRatePct}%</td><td>${r.callbacksPerHour}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No data yet.</p>'}
+    <h4 style="margin:10px 0 4px;font-size:12.5px;">By CV Theme</h4>
+    ${roi.byTheme.length ? `<table><thead><tr><th>Theme</th><th>Apps</th><th>Callback</th><th>Offers</th></tr></thead><tbody>${roi.byTheme.map((r) => `<tr><td><code>${esc(r.key)}</code></td><td>${r.applied}</td><td>${r.callbackRatePct}%</td><td>${r.offerRatePct}%</td></tr>`).join('')}</tbody></table>` : '<p class="hint">Link CV variants to applications to compare themes.</p>'}`;
+
+  $('ghostBox').innerHTML = `
+    <h4 style="margin:0 0 4px;font-size:12.5px;">By Company</h4>
+    ${ghost.byCompany.length ? `<table><thead><tr><th>Company</th><th>Total</th><th>Ghost %</th><th>Avg Reply</th></tr></thead><tbody>${ghost.byCompany.map((r) => `<tr><td>${esc(r.key)}</td><td>${r.total}</td><td><span class="badge ${r.ghostRatePct >= 50 ? 'badge-red' : r.ghostRatePct > 0 ? 'badge-amber' : 'badge-green'}">${r.ghostRatePct}%</span></td><td>${r.avgResponseDays !== null ? `${r.avgResponseDays}d` : '—'}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No applications tracked yet.</p>'}
+    <h4 style="margin:10px 0 4px;font-size:12.5px;">By Source / ATS</h4>
+    ${ghost.bySource.length ? `<table><thead><tr><th>Source</th><th>Total</th><th>Ghost %</th><th>Avg Reply</th></tr></thead><tbody>${ghost.bySource.map((r) => `<tr><td>${esc(r.key)}</td><td>${r.total}</td><td>${r.ghostRatePct}%</td><td>${r.avgResponseDays !== null ? `${r.avgResponseDays}d` : '—'}</td></tr>`).join('')}</tbody></table>` : ''}`;
+
+  const sum = aut.summary || { totalLogged: 0, openWeakSpots: 0, masteredCount: 0, heatmap: [] };
+  $('autopsyBox').innerHTML = `
+    <div class="btn-row" style="margin-bottom:8px;">
+      <span class="badge">Logged: ${sum.totalLogged}</span>
+      <span class="badge badge-amber">Open Weak Spots: ${sum.openWeakSpots}</span>
+      <span class="badge badge-green">Mastered: ${sum.masteredCount}</span>
+    </div>
+    ${sum.heatmap.length ? `<div class="kw-chips" style="margin-bottom:10px;">${sum.heatmap.map((h) => `<span class="kw ${h.open ? 'miss' : 'hit'}">${esc(h.topic)} (${h.open} open · conf ${h.avgConfidence}/5)</span>`).join('')}</div>` : ''}
+    ${aut.autopsies.length ? aut.autopsies.map((a) => `
+      <div class="list-row">
+        <div>
+          <strong>[${esc(a.topic)}] ${esc(a.question)}</strong> ${a.mastered ? '<span class="badge badge-green">Mastered</span>' : `<span class="badge badge-amber">Conf ${a.confidence}/5</span>`}
+          <br><small class="hint">${a.company ? `${esc(a.company)} · ` : ''}${esc(a.whatWentWrong || '')}</small>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-sm btn-secondary" data-toggle-aut="${a.id}" data-cur="${a.mastered ? '1' : '0'}">${a.mastered ? 'Reopen' : 'Mastered'}</button>
+          <button class="btn btn-sm btn-danger" data-del-aut="${a.id}">×</button>
+        </div>
+      </div>`).join('') : '<p class="hint">No interview autopsies logged yet. Add questions you struggled with and HireOS will drill them before your next interview.</p>'}`;
+
+  $('autopsyBox').querySelectorAll('[data-toggle-aut]').forEach((b) => {
+    b.onclick = async () => {
+      await api(`/api/autopsies/${b.dataset.toggleAut}`, { method: 'PATCH', body: JSON.stringify({ mastered: b.dataset.cur !== '1' }) });
+      loadInsights();
+    };
+  });
+  $('autopsyBox').querySelectorAll('[data-del-aut]').forEach((b) => {
+    b.onclick = async () => { await api(`/api/autopsies/${b.dataset.delAut}`, { method: 'DELETE' }); loadInsights(); };
+  });
+
+  $('offerBriefBox').innerHTML = `
+    <div class="btn-row" style="margin-bottom:8px;">
+      <span class="badge ${brief.hasLeverage ? 'badge-green' : 'badge-blue'}">${brief.activeCount} active late-stage process(es)${brief.hasLeverage ? ' · Leverage Ready' : ''}</span>
+    </div>
+    ${brief.processes.length ? `<table><thead><tr><th>Company</th><th>Role</th><th>Stage</th><th>Comp</th><th>Mode</th><th>Role Drift</th></tr></thead><tbody>${brief.processes.map((p) => `<tr><td><strong>${esc(p.company)}</strong></td><td>${esc(p.role)}</td><td><span class="badge">${esc(p.status)}</span></td><td>${esc(p.salaryRange)}</td><td>${esc(p.workMode)}</td><td>${p.drift.severity === 'none' ? '<span class="badge badge-green">Aligned</span>' : `<span class="badge ${p.drift.severity === 'high' ? 'badge-red' : 'badge-amber'}">${esc(p.drift.severity)} (${p.drift.flags.length})</span>`}</td></tr>`).join('')}</tbody></table>` : ''}
+    <pre class="draft-box" style="margin-top:8px;">${esc(brief.script)}</pre>`;
+}
+
+function openAutopsyModal(applicationId = null, company = '') {
+  openModal('Log Interview Question Autopsy', `
+    <div class="field"><label>Question you stumbled on *</label><textarea id="auQ" rows="2" placeholder="e.g., How does Kubernetes handle DNS resolution failures during pod eviction?"></textarea></div>
+    <div class="grid-2">
+      <div class="field"><label>Topic / Skill Tag</label><input id="auTopic" placeholder="Kubernetes, System Design, SQL…" /></div>
+      <div class="field"><label>Confidence (1–5)</label><input id="auConf" type="number" min="1" max="5" value="2" /></div>
+    </div>
+    <div class="field"><label>Company (optional)</label><input id="auCompany" value="${esc(company)}" /></div>
+    <div class="field"><label>What went wrong / Gap</label><textarea id="auWrong" rows="2" placeholder="Forgot CoreDNS ndots behavior…"></textarea></div>
+    <div class="field"><label>Better Answer / Study Note</label><textarea id="auBetter" rows="2" placeholder="Key points to hit next time…"></textarea></div>
+    <button class="btn btn-primary" id="btnSaveAut">Save to Weak-Spot Loop</button>
+  `, () => {
+    $('btnSaveAut').onclick = async () => {
+      const question = $('auQ').value.trim();
+      if (!question) { toast('Question is required', true); return; }
+      await api('/api/autopsies', {
+        method: 'POST',
+        body: JSON.stringify({
+          applicationId,
+          company: $('auCompany').value.trim() || null,
+          question,
+          topic: $('auTopic').value.trim() || 'General',
+          confidence: Number($('auConf').value) || 2,
+          whatWentWrong: $('auWrong').value.trim(),
+          betterAnswer: $('auBetter').value.trim(),
+        }),
+      });
+      closeModal();
+      toast('Saved! Will auto-inject into your next Interview Prep Kit.');
+      if (state.view === 'insights') loadInsights();
+    };
+  });
+}
+
 function renderPrepHtml(p) {
+  const drills = (p.weakSpotDrills || []).length
+    ? `<strong>Weak-Spot Drills (from past interviews)</strong><ul>${p.weakSpotDrills.map((d) => `<li><em>[${esc(d.topic)}]</em> ${esc(d.question)}</li>`).join('')}</ul>`
+    : '';
   return `
+    ${drills}
     <strong>Technical Questions</strong><ul>${(p.technicalQuestions || []).map((q) => `<li>${esc(q)}</li>`).join('')}</ul>
     <strong>Behavioral (STAR)</strong><ul>${(p.behavioralQuestions || []).map((q) => `<li>${esc(q)}</li>`).join('')}</ul>
     <strong>Questions to Ask</strong><ul>${(p.questionsToAsk || []).map((q) => `<li>${esc(q)}</li>`).join('')}</ul>`;
@@ -1512,6 +1654,31 @@ document.addEventListener('DOMContentLoaded', async () => {
     renderEditorMeta(updated.atsReport, updated.diffWarnings);
     await loadStudio();
     toast('Variant saved & ATS score updated!');
+  };
+
+  $('btnAddAutopsy').onclick = () => openAutopsyModal(null, '');
+  $('btnRefreshOfferBrief').onclick = () => loadInsights();
+  $('btnEdLandmines').onclick = async () => {
+    if (!state.activeVariant) return;
+    const res = await api('/api/cv/landmines', {
+      method: 'POST',
+      body: JSON.stringify({ profile: collectEditorProfile(), jobDescription: state.activeVariant.jobDescription }),
+    });
+    const box = $('edLandminesBox');
+    box.classList.remove('hidden');
+    box.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <strong>Interview Landmine Audit: ${esc(res.riskLabel)}</strong>
+        <span class="badge ${res.riskScore >= 60 ? 'badge-red' : res.riskScore >= 25 ? 'badge-amber' : 'badge-green'}">Risk ${res.riskScore}/100</span>
+      </div>
+      ${res.landmines.length ? res.landmines.slice(0, 8).map((l) => `
+        <div style="padding:5px 0;border-top:1px solid #dbeafe;">
+          <span class="badge ${l.severity === 'high' ? 'badge-red' : 'badge-amber'}">${esc(l.category)}</span>
+          <strong>${esc(l.claim.slice(0, 80))}</strong>
+          <div class="hint" style="margin:2px 0;">${esc(l.why)}</div>
+          <div style="font-size:12px;"><em>Likely probe:</em> ${esc(l.followUpQuestion)}</div>
+        </div>`).join('') : '<div>No major landmines detected — every listed skill has backing evidence!</div>'}`;
+    toast(`Found ${res.landmines.length} interview landmine(s)`);
   };
 
   $('btnEdPick').onclick = async () => {

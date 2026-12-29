@@ -22,6 +22,7 @@
       <button type="button" class="nav-btn" data-view="guide">Guide</button>
       <button type="button" class="nav-btn" data-view="settings">Settings</button>
       <button type="button" class="nav-btn" data-view="dashboard">Dashboard</button>
+      <button type="button" class="nav-btn" data-view="insights">Insights</button>
       <button type="button" class="nav-btn" data-view="pipeline">Applied</button>
       <button type="button" class="nav-btn" data-view="studio">CV Studio</button>
     </nav>
@@ -155,6 +156,43 @@
           <span class="hint">Click ★ to favorite, edit any URL template, or add your own custom boards.</span>
         </div>
         <div id="portalsGrid" class="portals-grid"></div>
+      </div>
+    </section>
+
+    <!-- ── UNIQUE CAREER INSIGHTS ────────────────────── -->
+    <section class="view" id="view-insights">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <h3>Effort-to-Callback ROI Analyzer</h3>
+            <span class="badge badge-blue">Unique</span>
+          </div>
+          <div id="roiBox"><p class="hint">Loading ROI report…</p></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>Company Ghost-Rate &amp; Response Memory</h3>
+            <span class="badge badge-amber">14d rule</span>
+          </div>
+          <div id="ghostBox"><p class="hint">Loading ghost rates…</p></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>Interview Question Autopsy &amp; Weak-Spot Heatmap</h3>
+          <button type="button" class="btn btn-sm btn-primary" id="btnAddAutopsy">+ Log Stumbled Question</button>
+        </div>
+        <p class="hint">Open weak spots are automatically injected into your next <strong>Interview Prep Kit</strong> until you mark them Mastered.</p>
+        <div id="autopsyBox"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>Competing-Offer Alignment &amp; Role-Drift Brief</h3>
+          <button type="button" class="btn btn-sm btn-secondary" id="btnRefreshOfferBrief">Refresh Brief</button>
+        </div>
+        <div id="offerBriefBox"><p class="hint">Loading alignment brief…</p></div>
       </div>
     </section>
 
@@ -349,12 +387,14 @@
             <div class="card-head">
               <h3>Editing: <span id="edTitle">Variant</span></h3>
               <div class="btn-row">
+                <button type="button" class="btn btn-sm btn-secondary" id="btnEdLandmines">Landmine Check</button>
                 <button type="button" class="btn btn-sm btn-secondary" id="btnEdPick">Pick Winner</button>
                 <button type="button" class="btn btn-sm btn-primary" id="btnEdSave">Save Variant</button>
               </div>
             </div>
             <div id="edAtsSummary" class="ats-banner"></div>
             <div id="edWarnings" class="warning-box hidden"></div>
+            <div id="edLandminesBox" class="insights-box hidden"></div>
             <div class="grid-2">
               <div class="field"><label>Variant Name</label><input type="text" id="edName" /></div>
               <div class="field"><label>Design Theme (9 ATS-verified)</label><select id="edTheme"></select></div>

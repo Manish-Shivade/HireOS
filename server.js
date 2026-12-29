@@ -23,6 +23,14 @@ const { buildPortalSearchUrl, runPortalChatSearch } = require('./lib/portalSearc
 const { parseResumeUpload } = require('./lib/resumeParser');
 const { importJobFromUrl } = require('./lib/jobImporter');
 const {
+  auditCvLandmines,
+  computeRoiReport,
+  computeGhostRates,
+  evaluateRoleDrift,
+  buildCompetingOfferBrief,
+  summarizeAutopsies,
+} = require('./lib/intelligence');
+const {
   getAiStatus,
   scoreApplication,
   tailorCvVariant,
@@ -38,7 +46,7 @@ const APP_PATCH_FIELDS = [
   'profileId', 'linkedVariantId', 'company', 'role', 'url', 'source', 'location',
   'workMode', 'salaryRange', 'priority', 'tags', 'notes', 'companyNotes',
   'jobDescription', 'status', 'followUpDate', 'coverLetter', 'outreachMessage',
-  'offerDetails',
+  'offerDetails', 'minutesSpent', 'firstResponseAt', 'interviewReality',
 ];
 const VALID_PRIORITIES = new Set(['low', 'medium', 'high']);
 
@@ -560,8 +568,19 @@ function createApp(options = {}) {
       company: existing.company,
       role: existing.role,
     });
+    // Inject open Interview Autopsy weak spots into the next prep kit!
+    const openAutopsies = store.listAutopsies({ openOnly: true }).slice(0, 5);
+    if (openAutopsies.length) {
+      prep.weakSpotDrills = openAutopsies.map((a) => ({
+        topic: a.topic,
+        question: a.question,
+        confidence: a.confidence,
+        company: a.company,
+      }));
+      prep.focusAreas = [...new Set([...openAutopsies.map((a) => a.topic), ...(prep.focusAreas || [])])].slice(0, 6);
+    }
     store.updateApplication(existing.id, { interviewPrep: prep });
-    store.logActivity('application', existing.id, 'prep', `Generated interview prep kit (${prep.provider})`);
+    store.logActivity('application', existing.id, 'prep', `Generated interview prep kit (${prep.provider}${openAutopsies.length ? ` + ${openAutopsies.length} weak-spot drills` : ''})`);
     return res.json(prep);
   });
 
@@ -983,6 +1002,79 @@ function createApp(options = {}) {
   app.delete('/api/saved-searches/:id', (req, res) => {
     if (!store.deleteSavedSearch(req.params.id)) return res.status(404).json({ error: 'Saved search not found' });
     return res.status(204).send();
+  });
+
+  // ─── Unique Career Intelligence Endpoints ─────────────
+  app.post('/api/cv/landmines', (req, res) => {
+    const body = req.body || {};
+    const profile = body.profile ? normalizeProfile(body.profile) : store.getMasterProfile().data;
+    return res.json(auditCvLandmines(profile, body.jobDescription || ''));
+  });
+
+  app.get('/api/cv/variants/:id/landmines', (req, res) => {
+    const v = store.getVariantById(req.params.id);
+    if (!v) return res.status(404).json({ error: 'CV variant not found' });
+    return res.json(auditCvLandmines(v.profile, v.jobDescription || ''));
+  });
+
+  app.get('/api/autopsies', (req, res) => {
+    const items = store.listAutopsies({
+      applicationId: typeof req.query.applicationId === 'string' ? req.query.applicationId : undefined,
+      openOnly: req.query.openOnly === 'true',
+    });
+    res.json({ autopsies: items, summary: summarizeAutopsies(items) });
+  });
+
+  app.post('/api/autopsies', (req, res) => {
+    const body = req.body || {};
+    const question = String(body.question || '').trim();
+    if (!question) return res.status(400).json({ error: 'question is required' });
+    const created = store.createAutopsy({
+      applicationId: body.applicationId || null,
+      company: body.company ? String(body.company).trim() : null,
+      question,
+      topic: String(body.topic || 'General').trim(),
+      confidence: Number(body.confidence) || 2,
+      whatWentWrong: String(body.whatWentWrong || '').trim(),
+      betterAnswer: String(body.betterAnswer || '').trim(),
+      mastered: Boolean(body.mastered),
+    });
+    return res.status(201).json(created);
+  });
+
+  app.patch('/api/autopsies/:id', (req, res) => {
+    const patch = pickAllowed(req.body, ['question', 'topic', 'confidence', 'whatWentWrong', 'betterAnswer', 'mastered']);
+    const updated = store.updateAutopsy(req.params.id, patch);
+    if (!updated) return res.status(404).json({ error: 'Autopsy entry not found' });
+    return res.json(updated);
+  });
+
+  app.delete('/api/autopsies/:id', (req, res) => {
+    if (!store.deleteAutopsy(req.params.id)) return res.status(404).json({ error: 'Autopsy entry not found' });
+    return res.status(204).send();
+  });
+
+  app.get('/api/intelligence/roi', (req, res) => {
+    res.json(computeRoiReport(store.listApplications(), store.listVariants()));
+  });
+
+  app.get('/api/intelligence/ghost-rates', (req, res) => {
+    res.json(computeGhostRates(store.listApplications()));
+  });
+
+  app.get('/api/intelligence/offer-brief', aiRateLimit, async (req, res) => {
+    const brief = await buildCompetingOfferBrief(store.listApplications(), store.listInterviews());
+    res.json(brief);
+  });
+
+  app.get('/api/applications/:id/drift', (req, res) => {
+    const rec = store.getApplicationById(req.params.id);
+    if (!rec) return res.status(404).json({ error: 'Application not found' });
+    return res.json({
+      applied: { role: rec.role, salaryRange: rec.salaryRange, workMode: rec.workMode },
+      interviewReality: rec.interviewReality || null,
+      drift: evaluateRoleDrift(rec),
+    });
   });
 
   // ─── Stats, Goals, Export / Import ────────────────────
