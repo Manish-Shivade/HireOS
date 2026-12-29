@@ -609,11 +609,12 @@ test('forensic Landmine Audit v2: duplicate metrics, orphaned buzzwords, inflate
     assert.equal(directSheet.status, 200);
     assert.ok(directSheet.text.includes('5-Minute Screening Guide'));
 
-    // Index serves Cache-Control: no-store and versioned assets
+    // Index serves Cache-Control: no-store and content-hashed versioned assets
     const indexRes = await srv.req('GET', '/');
     assert.equal(indexRes.status, 200);
     assert.equal(indexRes.headers.get('cache-control'), 'no-store');
-    assert.match(indexRes.text, /\/app\.js\?v=\d+\.\d+\.\d+/);
+    assert.match(indexRes.text, /\/app\.js\?v=[a-f0-9]+/);
+    assert.match(indexRes.text, /\/styles\.css\?v=[a-f0-9]+/);
     assert.ok(indexRes.text.includes('btnMpLandmines'));
 
     const sheetMd = await srv.req('GET', `/api/cv/variants/${vid}/defense-sheet?format=md&mode=interviewer&useAi=false`);
@@ -816,6 +817,57 @@ test('CV Humanizer removes AI clichés while preserving metrics, facts, and tech
     const vText = JSON.stringify(gen.json.variants[0].profile);
     assert.ok(!/spearheaded|leveraged|cutting-edge/i.test(vText));
     assert.ok(gen.json.variants[0].atsReport.humanScore >= 85);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('P0 reliability: /live, /ready, /health DB check, global /api/search, and validated dryRun import', async () => {
+  const srv = await startTestServer();
+  try {
+    const live = await srv.req('GET', '/live');
+    assert.equal(live.status, 200);
+    assert.equal(live.json.status, 'live');
+
+    const ready = await srv.req('GET', '/ready');
+    assert.equal(ready.status, 200);
+    assert.equal(ready.json.status, 'ready');
+    assert.equal(ready.json.db, 'ok');
+
+    const health = await srv.req('GET', '/health');
+    assert.equal(health.status, 200);
+    assert.equal(health.json.db, 'ok');
+
+    // Seed an app + lead and verify global search finds both
+    await srv.req('POST', '/api/leads', { company: 'HyperNova', role: 'Platform Engineer' });
+    await srv.req('POST', '/api/applications', { company: 'HyperNova', role: 'Staff SRE', status: 'applied' });
+
+    const search = await srv.req('GET', '/api/search?q=hypernova');
+    assert.equal(search.status, 200);
+    assert.equal(search.json.results.leads.length, 1);
+    assert.equal(search.json.results.applications.length, 1);
+
+    // Dry-run import reports counts without mutating DB
+    const dry = await srv.req('POST', '/api/import?dryRun=true', {
+      leads: [{ company: 'DryRunCorp', role: 'DevOps Lead' }],
+      applications: [{ company: 'DryRunCorp', role: 'SRE' }],
+    });
+    assert.equal(dry.status, 200);
+    assert.equal(dry.json.counts.dryRun, true);
+    assert.equal(dry.json.counts.counts.leads, 1);
+
+    const afterDry = await srv.req('GET', '/api/leads');
+    assert.ok(!afterDry.json.leads.some((l) => l.company === 'DryRunCorp'));
+
+    // Invalid backup payload rejected cleanly with 400 and leaves DB intact
+    const bad = await srv.req('POST', '/api/import', {
+      replace: true,
+      leads: [{ company: 'MissingRoleOnly' }],
+    });
+    assert.equal(bad.status, 400);
+
+    const afterBad = await srv.req('GET', '/api/leads');
+    assert.ok(afterBad.json.leads.some((l) => l.company === 'HyperNova'));
   } finally {
     await srv.close();
   }

@@ -604,22 +604,14 @@ async function openShareCardModal(profile, jobDescription, variantId = null) {
 }
 
 async function openDefenseSheetForProfile(profile, jobDescription, mode) {
-  const headers = { 'Content-Type': 'application/json' };
-  if (state.token) headers['Authorization'] = `Bearer ${state.token}`;
-  const res = await fetch('/api/cv/defense-sheet', {
+  const { blob } = await authFetchBlob('/api/cv/defense-sheet', {
     method: 'POST',
-    headers,
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ profile, jobDescription, mode, format: 'html' }),
   });
-  const html = await res.text();
-  const win = window.open('', '_blank');
-  if (win) {
-    win.document.open();
-    win.document.write(html);
-    win.document.close();
-  } else {
-    toast('Allow pop-ups to view printable Defense Sheet', true);
-  }
+  const objUrl = URL.createObjectURL(blob);
+  window.open(objUrl, '_blank', 'noopener');
+  setTimeout(() => URL.revokeObjectURL(objUrl), 60_000);
 }
 
 // ─── Layout & Startup Preferences ────────────────────────
@@ -799,6 +791,41 @@ async function loadDashboard() {
   applyLayoutPrefs();
   const s = await api('/api/stats');
   const ps = s.profileScore || { score: 0, label: 'Just Starting', checks: [] };
+
+  // Update live nav count badges (overdue alerts/stale on Dashboard, upcoming interviews on Applied)
+  updateNavBadges(s);
+
+  // 3-step Onboarding Checklist until core setup is done
+  const obDone1 = ps.score >= 25;
+  const obDone2 = (s.totalApplications + s.totalLeads) > 0;
+  const obDone3 = (s.totalVariants || 0) > 0;
+  const obCount = [obDone1, obDone2, obDone3].filter(Boolean).length;
+  const obEl = $('onboardingBanner');
+  if (obEl) {
+    if (obCount < 3) {
+      obEl.classList.remove('hidden');
+      obEl.innerHTML = `
+        <div class="card-head">
+          <h3>Quick Start Checklist (${obCount}/3 complete)</h3>
+          <button type="button" class="btn btn-sm btn-secondary" id="btnObLoadSample">Load Sample Data</button>
+        </div>
+        <div class="bar-track" style="margin-bottom:10px;"><div class="bar-fill" style="width:${Math.round((obCount / 3) * 100)}%;"></div></div>
+        <div class="btn-row">
+          <button type="button" class="btn btn-sm ${obDone1 ? 'btn-secondary' : 'btn-primary'}" data-ob-jump="studio">${obDone1 ? '✓' : '1.'} Upload / Save Master CV</button>
+          <button type="button" class="btn btn-sm ${obDone2 ? 'btn-secondary' : 'btn-primary'}" data-ob-jump="portals">${obDone2 ? '✓' : '2.'} Scan Radar / Save a Job</button>
+          <button type="button" class="btn btn-sm ${obDone3 ? 'btn-secondary' : 'btn-primary'}" data-ob-jump="studio">${obDone3 ? '✓' : '3.'} Generate First Tailored CV</button>
+        </div>`;
+      obEl.querySelectorAll('[data-ob-jump]').forEach((b) => { b.onclick = () => switchView(b.dataset.obJump); });
+      $('btnObLoadSample').onclick = async () => {
+        switchView('studio');
+        await loadStudio();
+        $('btnLoadSample').click();
+        toast('Sample loaded — click Generate CV Variants or Save Master!');
+      };
+    } else {
+      obEl.classList.add('hidden');
+    }
+  }
   const psCls = ps.score >= 85 ? 'badge-green' : ps.score >= 60 ? 'badge-blue' : ps.score >= 35 ? 'badge-amber' : 'badge-red';
   $('profileScoreBox').innerHTML = `
     <div class="score-hero">
@@ -1419,7 +1446,17 @@ async function loadStudio() {
   state.applications = appsRes.applications;
   state.variants = varsRes.variants;
 
-  populateMasterForm(master.data || {});
+  let initialProfileData = master.data || {};
+  if (!initialProfileData.name) {
+    try {
+      const savedDraft = JSON.parse(localStorage.getItem('hireos_master_draft') || 'null');
+      if (savedDraft && typeof savedDraft === 'object' && (savedDraft.name || savedDraft.email || savedDraft.headline)) {
+        initialProfileData = savedDraft;
+        toast('Restored unsaved Master Profile draft', 'info');
+      }
+    } catch { /* ignore corrupt draft */ }
+  }
+  populateMasterForm(initialProfileData);
   renderMasterStatusStrip(master);
   $('profileSwitcher').innerHTML = state.profiles.map((p) => `<option value="${p.id}" ${p.id === master.id ? 'selected' : ''}>${p.isMaster ? '★ ' : ''}${esc(p.label)}</option>`).join('');
   $('variantCountBadge').textContent = state.variants.length;
@@ -1941,6 +1978,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const data = collectMasterForm();
     if (!data.name) { toast('Please enter your full name first.', true); return; }
     const saved = await api('/api/profile/master', { method: 'PUT', body: JSON.stringify({ data }) });
+    localStorage.removeItem('hireos_master_draft');
     state.masterProfile = saved;
     renderMasterStatusStrip(saved);
     toast('Master profile saved! You can edit & re-save anytime.');
@@ -2273,6 +2311,41 @@ document.addEventListener('DOMContentLoaded', async () => {
     e.target.value = '';
   };
 
+  $('btnOpenCmdK').onclick = () => openCmdK();
+  $('btnCloseCmdK').onclick = () => $('cmdKBackdrop').classList.add('hidden');
+  $('cmdKInput').addEventListener('input', (e) => {
+    clearTimeout(state._cmdkT);
+    const q = e.target.value.trim();
+    state._cmdkT = setTimeout(() => runCmdKSearch(q), 180);
+  });
+  document.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      openCmdK();
+    } else if (e.key === 'Escape') {
+      $('cmdKBackdrop').classList.add('hidden');
+      $('modalBackdrop').classList.add('hidden');
+      $('drawer').classList.add('hidden');
+      $('filterDrawer').classList.add('hidden');
+    }
+  });
+
+  // Autosave Master Profile draft to localStorage on edits
+  const studioGen = $('studio-generate');
+  if (studioGen) {
+    studioGen.addEventListener('input', () => {
+      clearTimeout(state._draftT);
+      state._draftT = setTimeout(() => {
+        try {
+          const draft = collectMasterForm();
+          if (draft.name || draft.email || (draft.skills || []).length) {
+            localStorage.setItem('hireos_master_draft', JSON.stringify(draft));
+          }
+        } catch { /* ignore quota errors */ }
+      }, 600);
+    });
+  }
+
   $('btnThemeToggle').onclick = () => {
     const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
     applyTheme(next);
@@ -2360,6 +2433,67 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   boot();
 });
+
+function updateNavBadges(stats) {
+  const alertCount = (stats.dueFollowUps?.length || 0) + (stats.staleApplications?.length || 0);
+  const ivCount = stats.upcomingInterviews?.length || 0;
+  const setBadge = (view, count) => {
+    const btn = document.querySelector(`.nav-btn[data-view="${view}"]`);
+    if (!btn) return;
+    let b = btn.querySelector('.nav-badge');
+    if (count > 0) {
+      if (!b) { b = document.createElement('span'); b.className = 'nav-badge'; btn.appendChild(b); }
+      b.textContent = count > 99 ? '99+' : String(count);
+    } else if (b) {
+      b.remove();
+    }
+  };
+  setBadge('dashboard', alertCount);
+  setBadge('pipeline', ivCount);
+}
+
+function openCmdK() {
+  $('cmdKBackdrop').classList.remove('hidden');
+  $('cmdKInput').value = '';
+  $('cmdKResults').innerHTML = '<p class="hint">Type at least 2 characters to search across applications, leads, radar jobs, contacts, CVs, and portals.</p>';
+  setTimeout(() => $('cmdKInput').focus(), 20);
+}
+
+async function runCmdKSearch(q) {
+  const el = $('cmdKResults');
+  if (q.length < 2) {
+    el.innerHTML = '<p class="hint">Type at least 2 characters to search…</p>';
+    return;
+  }
+  try {
+    const { results } = await api(`/api/search?q=${encodeURIComponent(q)}`);
+    const sections = [];
+    if (results.applications.length) {
+      sections.push(`<h4 class="hint"><strong>Applied Jobs</strong></h4>${results.applications.map((a) => `<div class="list-row"><button type="button" class="link-btn" data-ck-app="${a.id}">${esc(a.role)} — ${esc(a.company)}</button><span class="badge">${esc(a.status)}</span></div>`).join('')}`);
+    }
+    if (results.radarJobs.length) {
+      sections.push(`<h4 class="hint"><strong>Live Radar Jobs</strong></h4>${results.radarJobs.map((j) => `<div class="list-row"><button type="button" class="link-btn" data-ck-view="portals">${esc(j.role)} — ${esc(j.company)}</button><span class="badge badge-blue">${j.fitScore}%</span></div>`).join('')}`);
+    }
+    if (results.leads.length) {
+      sections.push(`<h4 class="hint"><strong>Leads</strong></h4>${results.leads.map((l) => `<div class="list-row"><button type="button" class="link-btn" data-ck-view="leads">${esc(l.role)} — ${esc(l.company)}</button><span class="badge">${esc(l.status)}</span></div>`).join('')}`);
+    }
+    if (results.variants.length) {
+      sections.push(`<h4 class="hint"><strong>CV Variants</strong></h4>${results.variants.map((v) => `<div class="list-row"><button type="button" class="link-btn" data-ck-var="${v.id}">${esc(v.name)}</button><span class="badge">${esc(v.theme)}</span></div>`).join('')}`);
+    }
+    if (results.contacts.length) {
+      sections.push(`<h4 class="hint"><strong>Contacts</strong></h4>${results.contacts.map((c) => `<div class="list-row"><button type="button" class="link-btn" data-ck-view="contacts">${esc(c.name)}${c.company ? ` (${esc(c.company)})` : ''}</button><span class="badge">${esc(c.relationship)}</span></div>`).join('')}`);
+    }
+    if (results.portals.length) {
+      sections.push(`<h4 class="hint"><strong>Portals</strong></h4>${results.portals.map((p) => `<div class="list-row"><a class="link-btn" href="${esc(p.baseUrl)}" target="_blank" rel="noopener">${esc(p.name)} ↗</a><span class="badge">${esc(p.category)}</span></div>`).join('')}`);
+    }
+    el.innerHTML = sections.length ? sections.join('') : '<p class="empty-state">No matches found.</p>';
+    el.querySelectorAll('[data-ck-app]').forEach((b) => { b.onclick = () => { $('cmdKBackdrop').classList.add('hidden'); switchView('pipeline'); openAppDrawer(b.dataset.ckApp); }; });
+    el.querySelectorAll('[data-ck-var]').forEach((b) => { b.onclick = () => { $('cmdKBackdrop').classList.add('hidden'); switchView('studio'); openVariantEditor(b.dataset.ckVar); }; });
+    el.querySelectorAll('[data-ck-view]').forEach((b) => { b.onclick = () => { $('cmdKBackdrop').classList.add('hidden'); switchView(b.dataset.ckView); }; });
+  } catch (e) {
+    el.innerHTML = `<p class="error-text">${esc(e.message)}</p>`;
+  }
+}
 
 async function boot() {
   applyTheme(localStorage.getItem('hireos_theme') || 'light');

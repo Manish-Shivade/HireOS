@@ -22,6 +22,13 @@ fi
 
 echo -e "${GREEN}✅ Docker and Docker Compose v2 found.${NC}"
 
+if command -v node >/dev/null 2>&1; then
+    NODE_MAJOR="$(node -v | sed 's/^v//' | cut -d. -f1)"
+    if [[ "$NODE_MAJOR" -lt 22 ]]; then
+        echo -e "${YELLOW}⚠️  Local Node.js $(node -v) detected — HireOS requires Node >= 22 for built-in node:sqlite (Docker already uses node:22-alpine).${NC}"
+    fi
+fi
+
 if [[ ! -f "$SCRIPT_DIR/.env" ]]; then
     if [[ -f "$SCRIPT_DIR/.env.example" ]]; then
         echo -e "${YELLOW}📝 No .env found — copying .env.example to .env.${NC}"

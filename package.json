@@ -3,15 +3,22 @@
   "version": "3.0.0",
   "description": "Personal job search OS with SQLite persistence, multi-provider AI scoring, web dashboard, and editable multi-format ATS CV Studio",
   "main": "server.js",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "check": "node --check server.js && node --check lib/db.js && node --check lib/atsAnalyzer.js && node --check lib/cvEngine.js && node --check lib/docxExport.js && node --check lib/ai.js && node --check lib/portalSearch.js && node --check lib/resumeParser.js && node --check lib/jobImporter.js && node --check lib/atsRadar.js && node --check lib/intelligence.js && node --check lib/humanizer.js && node --check lib/scoring.js && node --check public/app.js",
-    "test": "node --test tests/*.test.js"
+    "check": "node --check server.js && node --check lib/db.js && node --check lib/atsAnalyzer.js && node --check lib/cvEngine.js && node --check lib/docxExport.js && node --check lib/ai.js && node --check lib/portalSearch.js && node --check lib/resumeParser.js && node --check lib/jobImporter.js && node --check lib/atsRadar.js && node --check lib/intelligence.js && node --check lib/humanizer.js && node --check public/app.js",
+    "test": "node --test tests/*.test.js",
+    "test:unit": "node --test tests/unit.test.js",
+    "test:integration": "node --test tests/api.test.js"
   },
   "dependencies": {
+    "compression": "^1.8.2",
     "docx": "^9.22.0",
     "express": "^4.22.3",
+    "helmet": "^9.0.0",
     "mammoth": "^1.13.1",
     "pdf-parse": "^2.4.5"
   }

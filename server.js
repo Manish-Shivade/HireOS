@@ -1,8 +1,12 @@
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const express = require('express');
+const compression = require('compression');
+const helmet = require('helmet');
+const PKG_VERSION = require('./package.json').version;
 const { createDatabase, VALID_LEAD_STATUSES, VALID_APP_STATUSES } = require('./lib/db');
 const {
   analyzeAts,
@@ -115,12 +119,54 @@ function createApp(options = {}) {
   const app = express();
   app.set('trust proxy', 1);
 
+  // Content-hash asset versions directly from files on disk (zero manual ?v= drift!)
+  const publicDir = path.join(__dirname, 'public');
+  const fileHash = (rel) => {
+    try {
+      return crypto.createHash('sha256').update(fs.readFileSync(path.join(publicDir, rel))).digest('hex').slice(0, 10);
+    } catch {
+      return PKG_VERSION;
+    }
+  };
+  const stylesHash = fileHash('styles.css');
+  const appHash = fileHash('app.js');
+
+  app.use(compression());
+  app.use(helmet({
+    contentSecurityPolicy: false, // CSP managed by Nginx reverse proxy
+    crossOriginEmbedderPolicy: false,
+  }));
   app.use(express.json({ limit: '10mb' }));
 
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     next();
+  });
+
+  // General API rate limit (300 req/min/IP)
+  const generalHits = new Map();
+  let lastGeneralPrune = Date.now();
+  app.use('/api', (req, res, next) => {
+    const now = Date.now();
+    const windowMs = 60_000;
+    const maxReq = Number(process.env.API_RATE_LIMIT_PER_MIN || 300);
+    if (now - lastGeneralPrune > windowMs * 2) {
+      lastGeneralPrune = now;
+      for (const [k, times] of generalHits.entries()) {
+        const fresh = times.filter((t) => now - t < windowMs);
+        if (fresh.length) generalHits.set(k, fresh);
+        else generalHits.delete(k);
+      }
+    }
+    const key = req.ip || 'local';
+    const list = (generalHits.get(key) || []).filter((t) => now - t < windowMs);
+    if (list.length >= maxReq) {
+      return res.status(429).json({ error: 'Too many requests — slow down briefly.' });
+    }
+    list.push(now);
+    generalHits.set(key, list);
+    return next();
   });
 
   const aiHits = new Map();
@@ -148,11 +194,25 @@ function createApp(options = {}) {
     return next();
   }
 
+  app.get('/live', (req, res) => res.status(200).json({ status: 'live', app: 'HireOS' }));
+
+  app.get('/ready', (req, res) => {
+    try {
+      const ok = store.ping();
+      return res.status(ok ? 200 : 503).json({ status: ok ? 'ready' : 'unavailable', db: ok ? 'ok' : 'error' });
+    } catch (err) {
+      return res.status(503).json({ status: 'unavailable', db: err.message });
+    }
+  });
+
   app.get('/health', (req, res) => {
-    res.status(200).json({
-      status: 'healthy',
+    let dbOk = false;
+    try { dbOk = store.ping(); } catch { dbOk = false; }
+    res.status(dbOk ? 200 : 503).json({
+      status: dbOk ? 'healthy' : 'unhealthy',
       app: 'HireOS',
-      version: '3.0.0',
+      version: PKG_VERSION,
+      db: dbOk ? 'ok' : 'error',
       timestamp: new Date().toISOString(),
       uptime: process.uptime(),
     });
@@ -183,13 +243,18 @@ function createApp(options = {}) {
   app.get('/api/info', (req, res) => {
     res.json({
       app: 'HireOS',
-      version: '3.0.0',
+      version: PKG_VERSION,
       description: 'Personal Job Search OS with ATS CV Studio, Multi-Variant Editing & AI Scoring',
       authRequired: Boolean(authToken),
       ai: getAiStatus(),
       themesCount: AVAILABLE_THEMES.length,
       strategiesCount: VARIANT_STRATEGIES.length,
     });
+  });
+
+  app.get('/api/search', (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    res.json({ query: q, results: store.globalSearch(q) });
   });
 
   app.get('/api/ai/status', (req, res) => {
@@ -1381,9 +1446,10 @@ function createApp(options = {}) {
   app.post('/api/import', (req, res) => {
     try {
       const replace = Boolean(req.body && req.body.replace);
+      const dryRun = Boolean(req.body && req.body.dryRun) || req.query.dryRun === 'true';
       const payload = (req.body && req.body.data) || req.body;
-      const counts = store.importAll(payload, { replace });
-      return res.json({ ok: true, counts });
+      const counts = store.importAll(payload, { replace, dryRun });
+      return res.json({ ok: true, counts, dryRun });
     } catch (err) {
       return res.status(400).json({ error: err.message });
     }
@@ -1393,18 +1459,22 @@ function createApp(options = {}) {
     res.status(404).json({ error: 'API route not found', path: req.originalUrl });
   });
 
-  const publicDir = path.join(__dirname, 'public');
-  app.use((req, res, next) => {
-    if (req.path === '/' || req.path.endsWith('.html')) {
-      res.setHeader('Cache-Control', 'no-store');
-    }
-    next();
-  });
-  app.use(express.static(publicDir));
-  app.get('*', (req, res) => {
+  function sendIndex(req, res) {
     res.setHeader('Cache-Control', 'no-store');
-    res.sendFile(path.join(publicDir, 'index.html'));
-  });
+    try {
+      const raw = fs.readFileSync(path.join(publicDir, 'index.html'), 'utf8');
+      const stamped = raw
+        .replace(/\/styles\.css(?:\?v=[^"']*)?/g, `/styles.css?v=${stylesHash}`)
+        .replace(/\/app\.js(?:\?v=[^"']*)?/g, `/app.js?v=${appHash}`);
+      return res.type('html').send(stamped);
+    } catch {
+      return res.sendFile(path.join(publicDir, 'index.html'));
+    }
+  }
+
+  app.get('/', sendIndex);
+  app.use(express.static(publicDir));
+  app.get('*', sendIndex);
 
   // Global Express 4 error handler (handles malformed JSON, payload limit, & unexpected errors)
   app.use((err, req, res, next) => {
@@ -1426,8 +1496,11 @@ if (require.main === module) {
   const PORT = process.env.PORT || 3000;
   const { app, store } = createApp();
   const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`HireOS v3.0.0 running on port ${PORT}`);
+    console.log(`HireOS v${PKG_VERSION} running on port ${PORT}`);
     console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
+    if ((process.env.NODE_ENV || '') === 'production' && !(process.env.HIREOS_TOKEN || '').trim()) {
+      console.warn('⚠️  WARNING: HIREOS_TOKEN is not set in production! Anyone reaching this server can read/modify your data and use your AI keys.');
+    }
   });
 
   function shutdown(signal) {

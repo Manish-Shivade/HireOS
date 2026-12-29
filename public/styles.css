@@ -761,3 +761,32 @@ body.layout-sidebar .container {
   font-size: 11.5px;
 }
 .fix-box strong { display: block; margin-bottom: 3px; }
+
+/* Accessibility, Skip-link, Focus rings & Reduced Motion */
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  background: var(--primary);
+  color: #fff;
+  padding: 8px 14px;
+  border-radius: 0 0 8px 0;
+  font-weight: 700;
+  z-index: 200;
+}
+.skip-link:focus { left: 0; }
+:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
+.nav-badge {
+  display: inline-block;
+  margin-left: 4px;
+  background: var(--red);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 99px;
+  vertical-align: middle;
+}

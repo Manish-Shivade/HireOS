@@ -3,10 +3,18 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Personal Job Search OS with live ATS job radar (Greenhouse/Lever/Ashby), editable multi-format CV studio, forensic landmine audit, and AI humanizer." />
+  <meta name="theme-color" content="#2563eb" />
+  <meta property="og:title" content="HireOS — Job Search OS &amp; ATS CV Studio" />
+  <meta property="og:description" content="Discover live roles, tailor humanized ATS CVs across 9 themes, run forensic bluff-risk audits, and track every interview." />
+  <meta property="og:type" content="website" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%232563eb'/%3E%3Ctext x='50%25' y='55%25' text-anchor='middle' fill='white' font-family='system-ui,sans-serif' font-size='26' font-weight='800'%3EHO%3C/text%3E%3C/svg%3E" />
   <title>HireOS — Job Search OS &amp; ATS CV Studio</title>
   <link rel="stylesheet" href="/styles.css?v=3.5.0" />
 </head>
 <body>
+  <a href="#mainContent" class="skip-link">Skip to content</a>
   <header class="topbar">
     <div class="brand">
       <div class="brand-logo">HO</div>
@@ -27,6 +35,7 @@
       <button type="button" class="nav-btn" data-view="studio">CV Studio</button>
     </nav>
     <div class="topbar-meta">
+      <button type="button" class="btn btn-sm btn-ghost" id="btnOpenCmdK" aria-label="Open global search (Ctrl+K)" title="Global search (Ctrl+K / Cmd+K)">⌘K Search</button>
       <span id="aiBadge" class="status-pill">AI: checking…</span>
       <button type="button" class="btn btn-sm btn-ghost" id="btnThemeToggle" title="Switch Light / Dark mode">☾ Dark</button>
       <button type="button" class="btn btn-sm btn-ghost" id="btnToggleSidebar" title="Switch between Topbar and Left Sidebar navigation">☰ Sidebar</button>
@@ -46,9 +55,10 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <main class="container">
+  <main class="container" id="mainContent">
     <!-- ── DASHBOARD ─────────────────────────────────── -->
     <section class="view" id="view-dashboard">
+      <div id="onboardingBanner" class="card hidden"></div>
       <div class="toolbar" style="justify-content:space-between;">
         <div class="hint" style="margin:0;">Your job-search command center — customize visible sections, order, and startup tab anytime.</div>
         <button type="button" class="btn btn-sm btn-secondary" id="btnCustomizeLayout">Customize Layout &amp; Startup</button>
@@ -641,8 +651,21 @@
     <div id="drawerBody" class="drawer-body"></div>
   </aside>
 
+  <!-- ── GLOBAL COMMAND PALETTE (Cmd/Ctrl + K) ───────── -->
+  <div id="cmdKBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Global quick search">
+    <div class="modal" style="max-width:620px;">
+      <div class="modal-head">
+        <input type="text" id="cmdKInput" style="flex:1;" aria-label="Search applications, leads, radar jobs, contacts, CV variants, and portals" placeholder="Search apps, leads, radar jobs, contacts, CVs, portals… (Esc to close)" />
+        <button type="button" class="icon-btn" id="btnCloseCmdK" aria-label="Close search">&times;</button>
+      </div>
+      <div id="cmdKResults" class="modal-body" style="max-height:60vh;overflow-y:auto;">
+        <p class="hint">Type at least 2 characters to search across your entire HireOS workspace.</p>
+      </div>
+    </div>
+  </div>
+
   <!-- ── MODAL ───────────────────────────────────────── -->
-  <div id="modalBackdrop" class="modal-backdrop hidden">
+  <div id="modalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal">
       <div class="modal-head">
         <h3 id="modalTitle">Modal</h3>
