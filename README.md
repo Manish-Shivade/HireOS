@@ -62,11 +62,11 @@ The server will be available at `http://localhost:3000`
 ### Docker Setup
 
 1. Set `ANTHROPIC_API_KEY` in your shell or a `.env` file in the project root
-   (docker-compose reads it automatically).
+   (docker compose reads it automatically).
 
 2. Build and run with Docker Compose:
 ```bash
-docker-compose up --build
+docker compose up --build
 ```
 
 3. The application will be available through Nginx on the configured port
@@ -132,7 +132,7 @@ Use the provided deployment scripts:
 Or deploy using Docker Compose:
 
 ```bash
-docker-compose up -d
+docker compose up -d
 ```
 
 ## Data persistence

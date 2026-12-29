@@ -1,10 +1,10 @@
-FROM node:20-alpine
+FROM node:22-alpine
 
 # Install dependencies as root, then drop privileges for everything else
 WORKDIR /app
 
 COPY package*.json ./
-RUN npm install --omit=dev && npm cache clean --force
+RUN npm ci --omit=dev && npm cache clean --force
 
 COPY server.js ./
 COPY lib ./lib
