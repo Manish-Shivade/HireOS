@@ -20,6 +20,8 @@ const {
 } = require('./lib/cvEngine');
 const { renderCvDocxBuffer } = require('./lib/docxExport');
 const { buildPortalSearchUrl, runPortalChatSearch } = require('./lib/portalSearch');
+const { parseResumeUpload } = require('./lib/resumeParser');
+const { importJobFromUrl } = require('./lib/jobImporter');
 const {
   getAiStatus,
   scoreApplication,
@@ -97,7 +99,7 @@ function createApp(options = {}) {
   const authToken = (options.authToken !== undefined ? options.authToken : process.env.HIREOS_TOKEN || '').trim();
   const app = express();
 
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '10mb' }));
 
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -203,6 +205,44 @@ function createApp(options = {}) {
     res.json(updated);
   });
 
+  app.post('/api/profile/import-cv', aiRateLimit, async (req, res) => {
+    const body = req.body || {};
+    const filename = String(body.filename || 'resume.txt').trim();
+    let buffer;
+    if (body.contentBase64 && typeof body.contentBase64 === 'string') {
+      const cleaned = body.contentBase64.includes(',') ? body.contentBase64.split(',')[1] : body.contentBase64;
+      buffer = Buffer.from(cleaned, 'base64');
+    } else if (body.text && typeof body.text === 'string') {
+      buffer = Buffer.from(body.text, 'utf8');
+    } else {
+      return res.status(400).json({ error: 'Upload a CV file (contentBase64) or pass text.' });
+    }
+    if (buffer.length > 7 * 1024 * 1024) {
+      return res.status(413).json({ error: 'File too large (max 7 MB).' });
+    }
+    try {
+      const parsed = await parseResumeUpload({
+        buffer,
+        filename,
+        useAi: body.useAi !== false,
+      });
+      let savedProfile = null;
+      if (body.saveToMaster) {
+        savedProfile = store.saveMasterProfile({
+          data: parsed.profile,
+          rawText: parsed.rawText,
+        });
+      }
+      return res.json({
+        ...parsed,
+        savedToMaster: Boolean(savedProfile),
+        masterProfile: savedProfile,
+      });
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
+  });
+
   app.get('/api/profiles', (req, res) => {
     res.json({ profiles: store.listProfiles() });
   });
@@ -251,39 +291,15 @@ function createApp(options = {}) {
     res.json({ keywords, keywordCount: keywords.length, ...analysis });
   });
 
-  app.post('/api/jd/import-url', async (req, res) => {
-    const { url } = req.body || {};
+  app.post('/api/jd/import-url', aiRateLimit, async (req, res) => {
+    const { url, useAi } = req.body || {};
     if (!url || typeof url !== 'string') return res.status(400).json({ error: 'url is required' });
-    let parsed;
     try {
-      parsed = new URL(url.trim());
-    } catch {
-      return res.status(400).json({ error: 'Invalid URL' });
-    }
-    if (!['http:', 'https:'].includes(parsed.protocol) || isBlockedHost(parsed.hostname)) {
-      return res.status(400).json({ error: 'Only public HTTP/HTTPS job URLs are allowed' });
-    }
-    try {
-      const response = await fetch(parsed.toString(), {
-        signal: AbortSignal.timeout(10000),
-        headers: { 'User-Agent': 'HireOS/3.0 JobClipper' },
-      });
-      if (!response.ok) {
-        return res.status(502).json({ error: `Could not fetch URL (HTTP ${response.status})` });
-      }
-      const html = await response.text();
-      const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-      const title = titleMatch ? stripHtmlToText(titleMatch[1]).slice(0, 160) : '';
-      const text = stripHtmlToText(html).slice(0, 16000);
-      return res.json({
-        url: parsed.toString(),
-        title,
-        jobDescription: text,
-        analysis: analyzeJdRedFlags(text),
-        keywords: extractJdKeywords(text),
-      });
+      const result = await importJobFromUrl(url, { useAi: useAi !== false });
+      return res.json(result);
     } catch (err) {
-      return res.status(502).json({ error: `Failed to fetch URL: ${err.message}` });
+      const code = err.statusCode || 502;
+      return res.status(code).json({ error: err.message });
     }
   });
 

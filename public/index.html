@@ -200,7 +200,18 @@
                 <button type="button" class="btn btn-sm btn-primary" id="btnSaveMaster">Save Master</button>
               </div>
             </div>
-            <p class="hint">Saved permanently in SQLite. Add anything you need — social links, summaries, roles, projects, education, certs, or custom sections.</p>
+            <p class="hint">Saved permanently in SQLite. Upload an existing CV to auto-fill, or add anything manually — social links, summaries, roles, projects, education, certs, or custom sections.</p>
+            <div class="upload-banner">
+              <div>
+                <strong>Upload Existing CV to Auto-Fill</strong>
+                <div class="hint" style="margin:0;">Supports PDF, DOCX, TXT, MD, or JSON — parses your details automatically so you can just review &amp; tweak.</div>
+              </div>
+              <label class="btn btn-sm btn-primary file-btn">
+                Upload CV
+                <input type="file" id="inputUploadCv" accept=".pdf,.docx,.txt,.md,.markdown,.json" hidden />
+              </label>
+            </div>
+            <div id="cvUploadStatus" class="insights-box hidden"></div>
             <div class="grid-2">
               <div class="field"><label>Full Name *</label><input type="text" id="mpName" placeholder="Jane Doe" /></div>
               <div class="field"><label>Headline / Current Role</label><input type="text" id="mpHeadline" placeholder="Senior Software Engineer" /></div>
@@ -251,6 +262,13 @@
               <select id="studioAppLink" class="inline-select">
                 <option value="">Link to application (optional)</option>
               </select>
+            </div>
+            <div class="field">
+              <label>Paste Any Job URL to Auto-Fill (Greenhouse, Lever, Ashby, Workday, career sites…)</label>
+              <div class="btn-row">
+                <input type="url" id="stJobUrl" style="flex:1;" placeholder="https://boards.greenhouse.io/company/jobs/12345" />
+                <button type="button" class="btn btn-sm btn-secondary" id="btnFetchStudioUrl">Fetch Details</button>
+              </div>
             </div>
             <div class="field"><label>Target Role Title (optional override)</label><input type="text" id="stTargetRole" placeholder="e.g., Senior Site Reliability Engineer" /></div>
             <div class="field">
@@ -385,7 +403,7 @@
             <div class="step-num">1</div>
             <div>
               <strong>Build your Master Profile once</strong>
-              <p class="hint">Go to <strong>CV Studio</strong>, add your contact info, social links, experience, skills, projects, education, certifications, and any <em>Custom Sections</em> (Awards, Languages, Publications, Volunteer). Hit <strong>Save Master</strong> (or import/export JSON).</p>
+              <p class="hint">Go to <strong>CV Studio</strong> and click <strong>Upload CV (PDF/DOCX/TXT/MD/JSON)</strong> to auto-fill your details in seconds — or add social links, experience, skills, projects, education, certs, and <em>Custom Sections</em> manually. Hit <strong>Save Master</strong>.</p>
               <button type="button" class="btn btn-sm btn-secondary" data-jump-view="studio">Open CV Studio</button>
             </div>
           </div>

@@ -357,3 +357,93 @@ test('portals seeded, custom portal CRUD, quick filters, chat search, saved sear
     await srv.close();
   }
 });
+
+test('CV upload parser handles TXT and DOCX roundtrip, and job URL importer parses JSON-LD + blocks SSRF', async () => {
+  const { importJobFromUrl, extractJobPostingJsonLd } = require('../lib/jobImporter');
+  const srv = await startTestServer();
+  try {
+    // 1. TXT resume upload -> auto-fills Master Profile
+    const txtResume = [
+      'Taylor Morgan',
+      'Senior DevOps Engineer',
+      'taylor.morgan@example.com | +1 415 555 0192 | https://github.com/taylormorgan',
+      '',
+      'Summary',
+      'DevOps engineer focused on AWS, Kubernetes, and Terraform automation.',
+      '',
+      'Skills',
+      'Cloud: AWS, Kubernetes, Terraform, Docker',
+      'Observability: Prometheus, Grafana',
+      '',
+      'Experience',
+      'Senior DevOps Engineer | CloudNine | 2022-01 - present',
+      '- Cut deployment failures by 50% using GitHub Actions and Argo CD.',
+      '',
+      'Education',
+      'University of Michigan | B.S. | Computer Science | 2019',
+    ].join('\n');
+
+    const upTxt = await srv.req('POST', '/api/profile/import-cv', {
+      filename: 'taylor.txt',
+      contentBase64: Buffer.from(txtResume, 'utf8').toString('base64'),
+      saveToMaster: true,
+      useAi: false,
+    });
+    assert.equal(upTxt.status, 200);
+    assert.equal(upTxt.json.savedToMaster, true);
+    assert.equal(upTxt.json.profile.name, 'Taylor Morgan');
+    assert.equal(upTxt.json.profile.email, 'taylor.morgan@example.com');
+    assert.ok(upTxt.json.profile.skills.length >= 2);
+    assert.ok(upTxt.json.profile.experience.length >= 1);
+
+    // 2. Real DOCX roundtrip: generate DOCX -> re-upload to /api/profile/import-cv
+    const gen = await srv.req('POST', '/api/cv/generate', {
+      jobDescription: SAMPLE_JD,
+      useAi: false,
+      variants: [{ strategy: 'ats-balanced', theme: 'engineeringresumes', name: 'Roundtrip' }],
+    });
+    const docxBin = await srv.reqBinary(`/api/cv/variants/${gen.json.variants[0].id}/export/docx`);
+    assert.equal(docxBin.status, 200);
+
+    const upDocx = await srv.req('POST', '/api/profile/import-cv', {
+      filename: 'taylor.docx',
+      contentBase64: docxBin.buf.toString('base64'),
+      saveToMaster: false,
+      useAi: false,
+    });
+    assert.equal(upDocx.status, 200);
+    assert.ok(upDocx.json.rawText.includes('Taylor Morgan'));
+    assert.ok(upDocx.json.rawText.includes('Kubernetes'));
+
+    // 3. SSRF block on /api/jd/import-url
+    const ssrf = await srv.req('POST', '/api/jd/import-url', { url: 'http://127.0.0.1:3000/health' });
+    assert.equal(ssrf.status, 400);
+    const metaSsrf = await srv.req('POST', '/api/jd/import-url', { url: 'http://169.254.169.254/latest/meta-data/' });
+    assert.equal(metaSsrf.status, 400);
+
+    // 4. Universal JSON-LD JobPosting extraction
+    const mockHtml = `<html><head><script type="application/ld+json">${JSON.stringify({
+      '@context': 'https://schema.org/',
+      '@type': 'JobPosting',
+      title: 'Staff Infrastructure Engineer',
+      hiringOrganization: { name: 'ExampleCorp' },
+      jobLocationType: 'TELECOMMUTE',
+      baseSalary: { currency: 'USD', value: { minValue: 180000, maxValue: 220000 } },
+      description: '<p>Lead Kubernetes, Terraform, AWS, and Prometheus reliability efforts.</p>',
+    })}</script></head></html>`;
+    const ld = extractJobPostingJsonLd(mockHtml);
+    assert.equal(ld.role, 'Staff Infrastructure Engineer');
+    assert.equal(ld.company, 'ExampleCorp');
+    assert.equal(ld.location, 'Remote');
+
+    const imported = await importJobFromUrl('https://careers.example.com/jobs/123', {
+      useAi: false,
+      fetchFn: async () => ({ ok: true, status: 200, text: async () => mockHtml }),
+    });
+    assert.equal(imported.company, 'ExampleCorp');
+    assert.equal(imported.extractor, 'schema-jsonld');
+    assert.ok(imported.keywords.some((k) => /kubernetes/i.test(k)));
+  } finally {
+    await srv.close();
+  }
+});

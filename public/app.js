@@ -906,22 +906,55 @@ function closeModal() { $('modalBackdrop').classList.add('hidden'); }
 
 function openAddJobModal(isLead = false) {
   openModal(isLead ? 'Add Job Lead' : 'Add Application', `
+    <div class="field">
+      <label>Paste Job URL to Auto-Fill (optional — works across ATS &amp; career sites)</label>
+      <div class="btn-row">
+        <input id="mUrl" type="url" style="flex:1;" placeholder="https://boards.greenhouse.io/company/jobs/…" />
+        <button type="button" class="btn btn-sm btn-secondary" id="mFetchUrl">Auto-Fill</button>
+      </div>
+      <div id="mUrlStatus" class="hint" style="margin:4px 0 0;"></div>
+    </div>
     <div class="grid-2">
       <div class="field"><label>Company *</label><input id="mCompany" /></div>
       <div class="field"><label>Role *</label><input id="mRole" /></div>
-      <div class="field"><label>Source</label><input id="mSource" placeholder="LinkedIn, Referral, Direct…" /></div>
+      <div class="field"><label>Source</label><input id="mSource" placeholder="LinkedIn, Greenhouse, Referral…" /></div>
       <div class="field"><label>Location / Mode</label><input id="mLocation" placeholder="Remote / NYC" /></div>
     </div>
-    <div class="field"><label>Job URL</label><input id="mUrl" type="url" placeholder="https://…" /></div>
-    <div class="field"><label>Job Description</label><textarea id="mJd" rows="5" placeholder="Paste JD for automatic AI scoring &amp; red-flag checks…"></textarea></div>
+    <div class="field"><label>Salary Range (optional)</label><input id="mSalary" placeholder="$150k - $180k" /></div>
+    <div class="field"><label>Job Description</label><textarea id="mJd" rows="5" placeholder="Auto-filled from URL or paste JD for AI scoring &amp; red-flag checks…"></textarea></div>
     <button class="btn btn-primary" id="mSaveJob">${isLead ? 'Save Lead' : 'Add & Score Application'}</button>
   `, () => {
+    $('mFetchUrl').onclick = async () => {
+      const url = $('mUrl').value.trim();
+      if (!url) { toast('Paste a job URL first', true); return; }
+      const btn = $('mFetchUrl');
+      const status = $('mUrlStatus');
+      btn.disabled = true; btn.textContent = 'Fetching…';
+      status.textContent = '';
+      try {
+        const res = await api('/api/jd/import-url', { method: 'POST', body: JSON.stringify({ url }) });
+        if (res.company) $('mCompany').value = res.company;
+        if (res.role) $('mRole').value = res.role;
+        if (res.source) $('mSource').value = res.source;
+        if (res.location) $('mLocation').value = res.location;
+        if (res.salaryRange) $('mSalary').value = res.salaryRange;
+        if (res.jobDescription) $('mJd').value = res.jobDescription;
+        status.textContent = `Extracted via ${res.extractor} (${(res.keywords || []).length} keywords detected).`;
+        toast('Job details auto-filled!');
+      } catch (e) {
+        status.textContent = e.message;
+        toast('Could not auto-fetch — paste JD text below', true);
+      } finally {
+        btn.disabled = false; btn.textContent = 'Auto-Fill';
+      }
+    };
     $('mSaveJob').onclick = async () => {
       const payload = {
         company: $('mCompany').value.trim(),
         role: $('mRole').value.trim(),
         source: $('mSource').value.trim(),
         location: $('mLocation').value.trim(),
+        salaryRange: $('mSalary').value.trim(),
         url: $('mUrl').value.trim(),
         jobDescription: $('mJd').value.trim(),
       };
@@ -987,19 +1020,65 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('leadSearch').oninput = () => loadLeads();
   $('contactSearch').oninput = () => loadContacts();
 
-  $('btnImportUrl').onclick = () => openModal('Import Job from URL', `
-    <div class="field"><label>Public Job Posting URL</label><input id="impUrl" type="url" placeholder="https://boards.greenhouse.io/…" /></div>
-    <button class="btn btn-primary" id="btnRunImportUrl">Fetch &amp; Extract</button>
+  $('btnImportUrl').onclick = () => openModal('Import Job from Any URL', `
+    <div class="field">
+      <label>Public Job Posting URL</label>
+      <input id="impUrl" type="url" placeholder="https://boards.greenhouse.io/… or Lever, Ashby, Workday, career site" />
+    </div>
+    <div id="impPreview" class="insights-box hidden"></div>
+    <div class="btn-row">
+      <button class="btn btn-primary" id="btnRunImportUrl">Fetch Details</button>
+      <button class="btn btn-secondary hidden" id="btnImpSaveLead">Save as Lead</button>
+      <button class="btn btn-secondary hidden" id="btnImpToStudio">Open in CV Studio</button>
+    </div>
   `, () => {
+    let fetched = null;
     $('btnRunImportUrl').onclick = async () => {
+      const btn = $('btnRunImportUrl');
+      btn.disabled = true; btn.textContent = 'Fetching…';
       try {
-        const res = await api('/api/jd/import-url', { method: 'POST', body: JSON.stringify({ url: $('impUrl').value.trim() }) });
-        closeModal();
-        switchView('studio'); switchStudioTab('generate');
-        $('stTargetRole').value = res.title || '';
-        $('stJd').value = res.jobDescription || '';
-        toast('Imported job posting into CV Studio!');
+        fetched = await api('/api/jd/import-url', { method: 'POST', body: JSON.stringify({ url: $('impUrl').value.trim() }) });
+        $('impPreview').classList.remove('hidden');
+        $('impPreview').innerHTML = `
+          <div><strong>${esc(fetched.role || 'Role detected')}</strong>${fetched.company ? ` — ${esc(fetched.company)}` : ''}</div>
+          <div class="hint" style="margin:2px 0;">Source: ${esc(fetched.source || '—')} · ${esc(fetched.location || 'location unspecified')} · ${esc(fetched.salaryRange || 'no salary listed')} · via <code>${esc(fetched.extractor)}</code></div>
+          <div class="kw-chips">${(fetched.keywords || []).slice(0, 12).map((k) => `<span class="kw">${esc(k)}</span>`).join('')}</div>`;
+        $('btnImpSaveLead').classList.remove('hidden');
+        $('btnImpToStudio').classList.remove('hidden');
+        toast('Extracted job details!');
+      } catch (e) {
+        $('impPreview').classList.remove('hidden');
+        $('impPreview').innerHTML = `<strong>Couldn't auto-fetch:</strong> ${esc(e.message)}`;
+      } finally {
+        btn.disabled = false; btn.textContent = 'Fetch Details';
+      }
+    };
+    $('btnImpSaveLead').onclick = async () => {
+      if (!fetched) return;
+      try {
+        await api('/api/leads', {
+          method: 'POST',
+          body: JSON.stringify({
+            company: fetched.company || 'Unknown Company',
+            role: fetched.role || 'Target Role',
+            url: fetched.url,
+            source: fetched.source,
+            location: fetched.location,
+            workMode: fetched.workMode,
+            salaryRange: fetched.salaryRange,
+            jobDescription: fetched.jobDescription,
+          }),
+        });
+        closeModal(); loadLeads(); toast('Saved extracted job as Lead!');
       } catch (e) { toast(e.message, true); }
+    };
+    $('btnImpToStudio').onclick = () => {
+      if (!fetched) return;
+      closeModal(); switchView('studio'); switchStudioTab('generate');
+      $('stJobUrl').value = fetched.url || '';
+      $('stTargetRole').value = fetched.role || '';
+      $('stJd').value = fetched.jobDescription || '';
+      toast('Loaded extracted JD into CV Studio!');
     };
   });
 
@@ -1029,6 +1108,64 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   // Studio controls
+  $('inputUploadCv').onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const status = $('cvUploadStatus');
+    status.classList.remove('hidden');
+    status.innerHTML = `Parsing <strong>${esc(file.name)}</strong>…`;
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error('Failed to read file'));
+        reader.readAsDataURL(file);
+      });
+      const res = await api('/api/profile/import-cv', {
+        method: 'POST',
+        body: JSON.stringify({
+          filename: file.name,
+          contentBase64: dataUrl,
+          saveToMaster: true,
+          useAi: true,
+        }),
+      });
+      populateMasterForm(res.profile || {});
+      const warnHtml = (res.warnings || []).length
+        ? `<div style="margin-top:4px;"><strong>Check:</strong> ${res.warnings.map((w) => esc(w)).join(' · ')}</div>`
+        : '';
+      status.innerHTML = `<div><strong>Loaded &amp; saved from ${esc(file.name)}</strong> (via <code>${esc(res.provider)}</code>) — review fields below and add anything missing.</div>${warnHtml}`;
+      toast('CV uploaded & Master Profile auto-filled!');
+    } catch (err) {
+      status.innerHTML = `<strong>Upload failed:</strong> ${esc(err.message)}`;
+      toast(err.message, true);
+    }
+    e.target.value = '';
+  };
+
+  $('btnFetchStudioUrl').onclick = async () => {
+    const url = $('stJobUrl').value.trim();
+    if (!url) { toast('Paste a job URL first', true); return; }
+    const btn = $('btnFetchStudioUrl');
+    btn.disabled = true; btn.textContent = 'Fetching…';
+    try {
+      const res = await api('/api/jd/import-url', { method: 'POST', body: JSON.stringify({ url }) });
+      if (res.role) $('stTargetRole').value = res.role;
+      if (res.jobDescription) $('stJd').value = res.jobDescription;
+      const box = $('jdInsightsBox');
+      box.classList.remove('hidden');
+      box.innerHTML = `
+        <div><strong>Fetched:</strong> ${esc(res.role || 'Role')}${res.company ? ` @ ${esc(res.company)}` : ''} · <code>${esc(res.extractor)}</code></div>
+        <div><strong>Mode:</strong> ${esc(res.workMode || 'unspecified')} · <strong>Salary:</strong> ${esc(res.salaryRange || 'not listed')}</div>
+        <div class="kw-chips">${(res.keywords || []).map((k) => `<span class="kw">${esc(k)}</span>`).join('')}</div>`;
+      toast('Job details fetched into CV Studio!');
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      btn.disabled = false; btn.textContent = 'Fetch Details';
+    }
+  };
+
   $('btnAddSocial').onclick = () => renderRepeatItem($('mpSocialList'), 'social');
   $('btnAddExp').onclick = () => renderRepeatItem($('mpExpList'), 'exp');
   $('btnAddProj').onclick = () => renderRepeatItem($('mpProjList'), 'proj');
