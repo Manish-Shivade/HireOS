@@ -276,6 +276,9 @@ test('outreach, interview prep, interviews .ics export, contacts, stats funnel, 
     assert.equal(stats.status, 200);
     assert.equal(stats.json.totalApplications, 1);
     assert.equal(stats.json.funnel.interviewRatePct, 100);
+    assert.equal(typeof stats.json.profileScore.score, 'number');
+    assert.ok(stats.json.profileScore.score >= 70);
+    assert.ok(stats.json.profileScore.checks.length >= 6);
 
     const backup = await srv.req('GET', '/api/export');
     assert.equal(backup.status, 200);

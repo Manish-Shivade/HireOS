@@ -270,12 +270,206 @@ function switchStudioTab(tab) {
   document.querySelectorAll('.studio-panel').forEach((p) => p.classList.toggle('active', p.id === `studio-${tab}`));
 }
 
+// ─── Layout & Startup Preferences ────────────────────────
+const NAV_LABELS = {
+  portals: 'Portals',
+  leads: 'Leads',
+  contacts: 'Contacts',
+  guide: 'Guide',
+  settings: 'Settings',
+  dashboard: 'Dashboard',
+  pipeline: 'Applied',
+  studio: 'CV Studio',
+};
+
+const DASH_SECTION_LABELS = {
+  kpis: 'KPI Summary Cards',
+  profileScore: 'Profile Readiness Score',
+  funnel: 'Conversion Funnel',
+  goals: 'Weekly Goals',
+  topOpps: 'Top Opportunities',
+  interviews: 'Upcoming Interviews',
+  alerts: 'Follow-Ups & Stale Alerts',
+};
+
+const DEFAULT_LAYOUT_PREFS = {
+  sidebar: false,
+  defaultView: 'portals',
+  navOrder: ['portals', 'leads', 'contacts', 'guide', 'settings', 'dashboard', 'pipeline', 'studio'],
+  dashOrder: ['kpis', 'profileScore', 'funnel', 'goals', 'topOpps', 'interviews', 'alerts'],
+  dashHidden: [],
+};
+
+function loadLayoutPrefs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('hireos_layout_prefs') || '{}');
+    const navOrder = Array.isArray(raw.navOrder) && raw.navOrder.length
+      ? [...new Set([...raw.navOrder.filter((k) => NAV_LABELS[k]), ...DEFAULT_LAYOUT_PREFS.navOrder])]
+      : [...DEFAULT_LAYOUT_PREFS.navOrder];
+    const dashOrder = Array.isArray(raw.dashOrder) && raw.dashOrder.length
+      ? [...new Set([...raw.dashOrder.filter((k) => DASH_SECTION_LABELS[k]), ...DEFAULT_LAYOUT_PREFS.dashOrder])]
+      : [...DEFAULT_LAYOUT_PREFS.dashOrder];
+    return {
+      sidebar: Boolean(raw.sidebar),
+      defaultView: NAV_LABELS[raw.defaultView] ? raw.defaultView : 'portals',
+      navOrder,
+      dashOrder,
+      dashHidden: Array.isArray(raw.dashHidden) ? raw.dashHidden.filter((k) => DASH_SECTION_LABELS[k]) : [],
+    };
+  } catch {
+    return { ...DEFAULT_LAYOUT_PREFS, navOrder: [...DEFAULT_LAYOUT_PREFS.navOrder], dashOrder: [...DEFAULT_LAYOUT_PREFS.dashOrder], dashHidden: [] };
+  }
+}
+
+function saveLayoutPrefs(prefs) {
+  localStorage.setItem('hireos_layout_prefs', JSON.stringify(prefs));
+  applyLayoutPrefs();
+}
+
+function applyLayoutPrefs() {
+  const prefs = loadLayoutPrefs();
+  document.body.classList.toggle('layout-sidebar', prefs.sidebar);
+  const toggleBtn = $('btnToggleSidebar');
+  if (toggleBtn) toggleBtn.textContent = prefs.sidebar ? '▤ Topbar' : '☰ Sidebar';
+
+  // Reorder navigation items
+  const nav = $('mainNav');
+  if (nav) {
+    for (const key of prefs.navOrder) {
+      const btn = nav.querySelector(`[data-view="${key}"]`);
+      if (btn) nav.appendChild(btn);
+    }
+  }
+
+  // Reorder & show/hide dashboard sections
+  const dashWrap = $('dashboardSections');
+  if (dashWrap) {
+    for (const key of prefs.dashOrder) {
+      const block = dashWrap.querySelector(`[data-dash-id="${key}"]`);
+      if (block) {
+        block.classList.toggle('hidden', prefs.dashHidden.includes(key));
+        dashWrap.appendChild(block);
+      }
+    }
+  }
+}
+
+function renderLayoutPanel() {
+  const container = $('settingsLayoutPanel');
+  if (!container) return;
+  const prefs = loadLayoutPrefs();
+
+  const navRows = prefs.navOrder.map((key, idx) => `
+    <div class="layout-row">
+      <span><strong>${esc(NAV_LABELS[key])}</strong></span>
+      <div class="btn-row">
+        <button type="button" class="btn btn-sm btn-ghost" data-nav-move="${idx}:-1" ${idx === 0 ? 'disabled' : ''}>↑</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-nav-move="${idx}:1" ${idx === prefs.navOrder.length - 1 ? 'disabled' : ''}>↓</button>
+      </div>
+    </div>`).join('');
+
+  const dashRows = prefs.dashOrder.map((key, idx) => {
+    const visible = !prefs.dashHidden.includes(key);
+    return `
+      <div class="layout-row">
+        <label class="checkbox-inline" style="margin:0;">
+          <input type="checkbox" data-dash-vis="${key}" ${visible ? 'checked' : ''} />
+          <span>${esc(DASH_SECTION_LABELS[key])}</span>
+        </label>
+        <div class="btn-row">
+          <button type="button" class="btn btn-sm btn-ghost" data-dash-move="${idx}:-1" ${idx === 0 ? 'disabled' : ''}>↑</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-dash-move="${idx}:1" ${idx === prefs.dashOrder.length - 1 ? 'disabled' : ''}>↓</button>
+        </div>
+      </div>`;
+  }).join('');
+
+  container.innerHTML = `
+    <div class="grid-2" style="margin-bottom:12px;">
+      <div class="field">
+        <label>Default Tab When Opening HireOS</label>
+        <select id="prefDefaultView">${prefs.navOrder.map((k) => `<option value="${k}" ${prefs.defaultView === k ? 'selected' : ''}>${esc(NAV_LABELS[k])}</option>`).join('')}</select>
+      </div>
+      <div class="field">
+        <label>Navigation Placement</label>
+        <label class="checkbox-inline" style="margin-top:8px;">
+          <input type="checkbox" id="prefSidebarMode" ${prefs.sidebar ? 'checked' : ''} />
+          <span>Move all menu options to left sidebar</span>
+        </label>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div>
+        <h4 style="margin:0 0 6px;font-size:13px;">Navigation Tab Order</h4>
+        ${navRows}
+      </div>
+      <div>
+        <h4 style="margin:0 0 6px;font-size:13px;">Dashboard Sections (Visibility &amp; Order)</h4>
+        ${dashRows}
+      </div>
+    </div>`;
+
+  $('prefDefaultView').onchange = (e) => { prefs.defaultView = e.target.value; saveLayoutPrefs(prefs); toast(`Default startup tab set to ${NAV_LABELS[e.target.value]}`); };
+  $('prefSidebarMode').onchange = (e) => { prefs.sidebar = e.target.checked; saveLayoutPrefs(prefs); toast(e.target.checked ? 'Switched to sidebar mode' : 'Switched to topbar mode'); };
+  container.querySelectorAll('[data-nav-move]').forEach((b) => {
+    b.onclick = () => {
+      const [i, delta] = b.dataset.navMove.split(':').map(Number);
+      const j = i + delta;
+      if (j < 0 || j >= prefs.navOrder.length) return;
+      [prefs.navOrder[i], prefs.navOrder[j]] = [prefs.navOrder[j], prefs.navOrder[i]];
+      saveLayoutPrefs(prefs);
+      renderLayoutPanel();
+    };
+  });
+  container.querySelectorAll('[data-dash-move]').forEach((b) => {
+    b.onclick = () => {
+      const [i, delta] = b.dataset.dashMove.split(':').map(Number);
+      const j = i + delta;
+      if (j < 0 || j >= prefs.dashOrder.length) return;
+      [prefs.dashOrder[i], prefs.dashOrder[j]] = [prefs.dashOrder[j], prefs.dashOrder[i]];
+      saveLayoutPrefs(prefs);
+      renderLayoutPanel();
+    };
+  });
+  container.querySelectorAll('[data-dash-vis]').forEach((cb) => {
+    cb.onchange = () => {
+      const key = cb.dataset.dashVis;
+      prefs.dashHidden = cb.checked
+        ? prefs.dashHidden.filter((k) => k !== key)
+        : [...new Set([...prefs.dashHidden, key])];
+      saveLayoutPrefs(prefs);
+    };
+  });
+}
+
 // ─── Dashboard ───────────────────────────────────────────
 async function loadDashboard() {
+  applyLayoutPrefs();
   const s = await api('/api/stats');
+  const ps = s.profileScore || { score: 0, label: 'Just Starting', checks: [] };
+  const psCls = ps.score >= 85 ? 'badge-green' : ps.score >= 60 ? 'badge-blue' : ps.score >= 35 ? 'badge-amber' : 'badge-red';
+  $('profileScoreBox').innerHTML = `
+    <div class="score-hero">
+      <div class="score-ring" style="--pct:${ps.score};"><div class="score-ring-inner">${ps.score}%</div></div>
+      <div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <strong style="font-size:16px;">Profile Readiness: ${esc(ps.label)}</strong>
+          <span class="badge ${psCls}">${ps.score}/100</span>
+        </div>
+        <p class="hint" style="margin:3px 0 0;">Complete all items below to maximize ATS match rates and AI tailoring accuracy.</p>
+      </div>
+    </div>
+    <div class="profile-checks-grid">
+      ${(ps.checks || []).map((c) => `
+        <div class="profile-check ${c.earned >= c.points ? 'ok' : ''}">
+          <span>${c.earned >= c.points ? '✓' : '○'} ${esc(c.label)}</span>
+          <strong>${c.earned}/${c.points}</strong>
+        </div>`).join('')}
+    </div>`;
+
   $('dashboardKpis').innerHTML = [
+    ['Profile Score', `${ps.score}%`, ps.label],
     ['Leads', s.totalLeads, 'Considering'],
-    ['Applications', s.totalApplications, 'Total tracked'],
+    ['Applied Jobs', s.totalApplications, 'Total tracked'],
     ['CV Variants', s.totalVariants || 0, 'Editable versions'],
     ['Avg Match', s.averageProbability !== null ? `${s.averageProbability}%` : '—', 'Across scored jobs'],
     ['Response Rate', `${s.funnel.responseRatePct}%`, `${s.funnel.screening} reached screen+`],
@@ -893,6 +1087,7 @@ async function loadSettings() {
     <div class="list-row"><span>Auth Token Protection</span><strong>${info.authRequired ? 'Enabled' : 'Disabled (open local mode)'}</strong></div>
     <div class="list-row"><span>Active AI Provider</span><strong>${esc(info.ai.activeProvider)}</strong></div>
     ${Object.entries(info.ai.providers).map(([k, v]) => `<div class="list-row"><span>${esc(k)} (${esc(v.model)})</span><span class="badge ${v.configured ? 'badge-green' : ''}">${v.configured ? 'Configured' : 'Not set'}</span></div>`).join('')}`;
+  renderLayoutPanel();
 }
 
 // ─── Modal helper ────────────────────────────────────────
@@ -1355,10 +1550,28 @@ document.addEventListener('DOMContentLoaded', async () => {
     e.target.value = '';
   };
 
+  $('btnToggleSidebar').onclick = () => {
+    const prefs = loadLayoutPrefs();
+    prefs.sidebar = !prefs.sidebar;
+    saveLayoutPrefs(prefs);
+    toast(prefs.sidebar ? 'Moved menu to left sidebar' : 'Moved menu to top bar');
+  };
+  $('btnCustomizeLayout').onclick = () => {
+    switchView('settings');
+    setTimeout(() => $('settingsLayoutPanel')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 80);
+  };
+  $('btnResetLayout').onclick = () => {
+    localStorage.removeItem('hireos_layout_prefs');
+    applyLayoutPrefs();
+    renderLayoutPanel();
+    toast('Layout reset to defaults (Portals first, Dashboard + Applied + CV Studio at end)');
+  };
+
   boot();
 });
 
 async function boot() {
+  applyLayoutPrefs();
   try {
     const info = await api('/api/info');
     $('aiBadge').textContent = `AI: ${info.ai.activeProvider}`;
@@ -1367,7 +1580,8 @@ async function boot() {
       $('authGate').classList.remove('hidden');
       return;
     }
-    loadDashboard();
+    const prefs = loadLayoutPrefs();
+    switchView(prefs.defaultView || 'portals');
   } catch (e) {
     if (e.message !== 'Unauthorized') toast(e.message, true);
   }

@@ -16,17 +16,18 @@
       </div>
     </div>
     <nav class="main-nav" id="mainNav">
-      <button type="button" class="nav-btn active" data-view="dashboard">Dashboard</button>
-      <button type="button" class="nav-btn" data-view="portals">Portals</button>
-      <button type="button" class="nav-btn" data-view="pipeline">Pipeline</button>
+      <button type="button" class="nav-btn active" data-view="portals">Portals</button>
       <button type="button" class="nav-btn" data-view="leads">Leads</button>
-      <button type="button" class="nav-btn" data-view="studio">CV Studio</button>
       <button type="button" class="nav-btn" data-view="contacts">Contacts</button>
       <button type="button" class="nav-btn" data-view="guide">Guide</button>
       <button type="button" class="nav-btn" data-view="settings">Settings</button>
+      <button type="button" class="nav-btn" data-view="dashboard">Dashboard</button>
+      <button type="button" class="nav-btn" data-view="pipeline">Applied</button>
+      <button type="button" class="nav-btn" data-view="studio">CV Studio</button>
     </nav>
     <div class="topbar-meta">
       <span id="aiBadge" class="status-pill">AI: checking…</span>
+      <button type="button" class="btn btn-sm btn-ghost" id="btnToggleSidebar" title="Switch between Topbar and Left Sidebar navigation">☰ Sidebar</button>
       <button type="button" class="btn btn-primary btn-sm" id="btnQuickAddApp">+ Add Job</button>
     </div>
   </header>
@@ -45,39 +46,62 @@
 
   <main class="container">
     <!-- ── DASHBOARD ─────────────────────────────────── -->
-    <section class="view active" id="view-dashboard">
-      <div class="kpi-grid" id="dashboardKpis"></div>
-      <div class="grid-2">
-        <div class="card">
-          <div class="card-head"><h3>Conversion Funnel</h3></div>
-          <div id="funnelBox"></div>
-        </div>
-        <div class="card">
-          <div class="card-head">
-            <h3>Weekly Goals</h3>
-            <button type="button" class="btn btn-sm btn-ghost" id="btnEditGoals">Edit</button>
-          </div>
-          <div id="goalsBox"></div>
-        </div>
+    <section class="view" id="view-dashboard">
+      <div class="toolbar" style="justify-content:space-between;">
+        <div class="hint" style="margin:0;">Your job-search command center — customize visible sections, order, and startup tab anytime.</div>
+        <button type="button" class="btn btn-sm btn-secondary" id="btnCustomizeLayout">Customize Layout &amp; Startup</button>
       </div>
-      <div class="grid-3">
-        <div class="card">
-          <div class="card-head"><h3>Top Opportunities</h3></div>
-          <div id="topOppsBox"></div>
+      <div id="dashboardSections" class="dash-sections">
+        <div class="dash-block" data-dash-id="kpis">
+          <div class="kpi-grid" id="dashboardKpis"></div>
         </div>
-        <div class="card">
-          <div class="card-head"><h3>Upcoming Interviews</h3></div>
-          <div id="upcomingInterviewsBox"></div>
+        <div class="dash-block" data-dash-id="profileScore">
+          <div class="card">
+            <div class="card-head">
+              <h3>Profile Readiness Score</h3>
+              <button type="button" class="btn btn-sm btn-primary" data-jump-view="studio">Improve in CV Studio →</button>
+            </div>
+            <div id="profileScoreBox"></div>
+          </div>
         </div>
-        <div class="card">
-          <div class="card-head"><h3>Follow-Ups &amp; Stale Alerts</h3></div>
-          <div id="alertsBox"></div>
+        <div class="dash-block" data-dash-id="funnel">
+          <div class="card">
+            <div class="card-head"><h3>Conversion Funnel</h3></div>
+            <div id="funnelBox"></div>
+          </div>
+        </div>
+        <div class="dash-block" data-dash-id="goals">
+          <div class="card">
+            <div class="card-head">
+              <h3>Weekly Goals</h3>
+              <button type="button" class="btn btn-sm btn-ghost" id="btnEditGoals">Edit</button>
+            </div>
+            <div id="goalsBox"></div>
+          </div>
+        </div>
+        <div class="dash-block" data-dash-id="topOpps">
+          <div class="card">
+            <div class="card-head"><h3>Top Opportunities</h3></div>
+            <div id="topOppsBox"></div>
+          </div>
+        </div>
+        <div class="dash-block" data-dash-id="interviews">
+          <div class="card">
+            <div class="card-head"><h3>Upcoming Interviews</h3></div>
+            <div id="upcomingInterviewsBox"></div>
+          </div>
+        </div>
+        <div class="dash-block" data-dash-id="alerts">
+          <div class="card">
+            <div class="card-head"><h3>Follow-Ups &amp; Stale Alerts</h3></div>
+            <div id="alertsBox"></div>
+          </div>
         </div>
       </div>
     </section>
 
     <!-- ── PORTALS & CHAT SEARCH ─────────────────────── -->
-    <section class="view" id="view-portals">
+    <section class="view active" id="view-portals">
       <div class="grid-2" style="align-items:start;">
         <div class="card">
           <div class="card-head">
@@ -484,6 +508,14 @@
             </label>
           </div>
         </div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h3>Workspace Layout, Navigation &amp; Startup</h3>
+          <button type="button" class="btn btn-sm btn-ghost" id="btnResetLayout">Reset Defaults</button>
+        </div>
+        <p class="hint">Control whether navigation sits in the top bar or left sidebar, choose which tab opens first, reorder tabs, and pick which Dashboard sections are visible and in what order.</p>
+        <div id="settingsLayoutPanel"></div>
       </div>
     </section>
   </main>
