@@ -18,7 +18,7 @@ async function startTestServer(opts = {}) {
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
     const text = await res.text();
-    let json = null;
+    let json;
     try { json = text ? JSON.parse(text) : null; } catch { json = null; }
     return { status: res.status, headers: res.headers, text, json };
   }
@@ -868,6 +868,18 @@ test('P0 reliability: /live, /ready, /health DB check, global /api/search, and v
 
     const afterBad = await srv.req('GET', '/api/leads');
     assert.ok(afterBad.json.leads.some((l) => l.company === 'HyperNova'));
+
+    // Structured logging request ID + lightweight metrics endpoint
+    const metricsRes = await srv.req('GET', '/api/metrics');
+    assert.equal(metricsRes.status, 200);
+    assert.ok(metricsRes.headers.get('x-request-id'));
+    assert.equal(metricsRes.json.app, 'HireOS');
+    assert.ok(metricsRes.json.requests.requestsTotal >= 1);
+    assert.equal(typeof metricsRes.json.memoryMB.rss, 'number');
+
+    const customReqId = 'test-trace-12345';
+    const echoRes = await srv.req('GET', '/api/info', undefined, { 'X-Request-Id': customReqId });
+    assert.equal(echoRes.headers.get('x-request-id'), customReqId);
   } finally {
     await srv.close();
   }

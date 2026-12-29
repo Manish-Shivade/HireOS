@@ -29,6 +29,9 @@ jobs:
       - name: Syntax check
         run: npm run check
 
+      - name: ESLint
+        run: npm run lint
+
       - name: Run unit & integration tests
         run: npm test
 

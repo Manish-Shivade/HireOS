@@ -582,7 +582,7 @@ function renderHumanizeReport(container, res) {
 }
 
 async function openShareCardModal(profile, jobDescription, variantId = null) {
-  let svgUrl = null;
+  let svgUrl;
   if (variantId) {
     const { blob } = await authFetchBlob(`/api/cv/variants/${variantId}/share-card`);
     svgUrl = URL.createObjectURL(blob);

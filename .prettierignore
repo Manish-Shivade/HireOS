@@ -1,0 +1,7 @@
+node_modules
+data
+coverage
+package-lock.json
+public/index.html
+public/styles.css
+*.md

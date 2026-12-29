@@ -7,6 +7,7 @@ const express = require('express');
 const compression = require('compression');
 const helmet = require('helmet');
 const PKG_VERSION = require('./package.json').version;
+const { createLogger, createHttpLogger } = require('./lib/logger');
 const { createDatabase, VALID_LEAD_STATUSES, VALID_APP_STATUSES } = require('./lib/db');
 const {
   analyzeAts,
@@ -83,30 +84,6 @@ function tokensEqual(a, b) {
   return crypto.timingSafeEqual(ab, bb);
 }
 
-function isBlockedHost(hostname) {
-  const h = String(hostname || '').toLowerCase();
-  if (!h || h === 'localhost' || h === '0.0.0.0' || h.endsWith('.local') || h.endsWith('.internal')) return true;
-  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h)) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
-  if (h === '::1' || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80')) return true;
-  return false;
-}
-
-function stripHtmlToText(html) {
-  return String(html || '')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<[^>]+>/g, '\n')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/\n{3,}/g, '\n\n')
-    .replace(/[ \t]{2,}/g, ' ')
-    .trim();
-}
-
 function formatIcsDate(iso) {
   const d = iso ? new Date(iso) : new Date();
   if (Number.isNaN(d.getTime())) return null;
@@ -115,9 +92,17 @@ function formatIcsDate(iso) {
 
 function createApp(options = {}) {
   const store = options.store || createDatabase(options.dbPath);
+  const logger = options.logger || createLogger();
   const authToken = (options.authToken !== undefined ? options.authToken : process.env.HIREOS_TOKEN || '').trim();
   const app = express();
   app.set('trust proxy', 1);
+
+  const metrics = {
+    startedAt: new Date().toISOString(),
+    requestsTotal: 0,
+    errorsTotal: 0,
+    byStatusClass: { '2xx': 0, '3xx': 0, '4xx': 0, '5xx': 0 },
+  };
 
   // Content-hash asset versions directly from files on disk (zero manual ?v= drift!)
   const publicDir = path.join(__dirname, 'public');
@@ -131,6 +116,16 @@ function createApp(options = {}) {
   const stylesHash = fileHash('styles.css');
   const appHash = fileHash('app.js');
 
+  app.use(createHttpLogger(logger));
+  app.use((req, res, next) => {
+    res.on('finish', () => {
+      metrics.requestsTotal += 1;
+      const cls = `${Math.floor(res.statusCode / 100)}xx`;
+      if (metrics.byStatusClass[cls] !== undefined) metrics.byStatusClass[cls] += 1;
+      if (res.statusCode >= 500) metrics.errorsTotal += 1;
+    });
+    next();
+  });
   app.use(compression());
   app.use(helmet({
     contentSecurityPolicy: false, // CSP managed by Nginx reverse proxy
@@ -206,7 +201,7 @@ function createApp(options = {}) {
   });
 
   app.get('/health', (req, res) => {
-    let dbOk = false;
+    let dbOk;
     try { dbOk = store.ping(); } catch { dbOk = false; }
     res.status(dbOk ? 200 : 503).json({
       status: dbOk ? 'healthy' : 'unhealthy',
@@ -255,6 +250,22 @@ function createApp(options = {}) {
   app.get('/api/search', (req, res) => {
     const q = typeof req.query.q === 'string' ? req.query.q : '';
     res.json({ query: q, results: store.globalSearch(q) });
+  });
+
+  app.get('/api/metrics', (req, res) => {
+    const mem = process.memoryUsage();
+    res.json({
+      app: 'HireOS',
+      version: PKG_VERSION,
+      node: process.version,
+      uptimeSeconds: Math.round(process.uptime()),
+      memoryMB: {
+        rss: Math.round((mem.rss / 1048576) * 10) / 10,
+        heapUsed: Math.round((mem.heapUsed / 1048576) * 10) / 10,
+        heapTotal: Math.round((mem.heapTotal / 1048576) * 10) / 10,
+      },
+      requests: metrics,
+    });
   });
 
   app.get('/api/ai/status', (req, res) => {
@@ -1485,26 +1496,25 @@ function createApp(options = {}) {
     if (err && err.type === 'entity.too.large') {
       return res.status(413).json({ error: 'Request body too large' });
     }
-    console.error('[HireOS Error]', err && err.stack ? err.stack : err);
-    return res.status(500).json({ error: 'Internal server error' });
+    logger.error({ err, reqId: req.id, method: req.method, url: req.originalUrl }, 'Unhandled server error');
+    return res.status(500).json({ error: 'Internal server error', requestId: req.id });
   });
 
-  return { app, store };
+  return { app, store, logger };
 }
 
 if (require.main === module) {
   const PORT = process.env.PORT || 3000;
-  const { app, store } = createApp();
+  const { app, store, logger } = createApp();
   const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`HireOS v${PKG_VERSION} running on port ${PORT}`);
-    console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
+    logger.info({ port: Number(PORT), version: PKG_VERSION, env: process.env.NODE_ENV || 'development' }, 'HireOS server started');
     if ((process.env.NODE_ENV || '') === 'production' && !(process.env.HIREOS_TOKEN || '').trim()) {
-      console.warn('⚠️  WARNING: HIREOS_TOKEN is not set in production! Anyone reaching this server can read/modify your data and use your AI keys.');
+      logger.warn('HIREOS_TOKEN is not set in production — anyone reaching this server can read/modify data and use AI keys.');
     }
   });
 
   function shutdown(signal) {
-    console.log(`\nReceived ${signal}, shutting down cleanly...`);
+    logger.info({ signal }, 'Shutdown signal received, closing server cleanly');
     server.close(() => {
       try { store.close(); } catch { /* already closed */ }
       process.exit(0);
