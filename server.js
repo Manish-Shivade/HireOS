@@ -19,6 +19,7 @@ const {
   renderCvHtml,
 } = require('./lib/cvEngine');
 const { renderCvDocxBuffer } = require('./lib/docxExport');
+const { buildPortalSearchUrl, runPortalChatSearch } = require('./lib/portalSearch');
 const {
   getAiStatus,
   scoreApplication,
@@ -868,6 +869,104 @@ function createApp(options = {}) {
     } catch (err) {
       return res.status(500).json({ error: `Export failed: ${err.message}` });
     }
+  });
+
+  // ─── Job Search Portals & Chat Search ─────────────────
+  app.get('/api/portals', (req, res) => {
+    const portals = store.listPortals({
+      category: typeof req.query.category === 'string' ? req.query.category : undefined,
+      region: typeof req.query.region === 'string' ? req.query.region : undefined,
+      remoteOnly: req.query.remoteOnly === 'true',
+      favoritesOnly: req.query.favoritesOnly === 'true',
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+    });
+    const query = typeof req.query.query === 'string' ? req.query.query.trim() : '';
+    const location = typeof req.query.location === 'string' ? req.query.location.trim() : '';
+    const enriched = query || location
+      ? portals.map((p) => ({ ...p, searchUrl: buildPortalSearchUrl(p, { query, location }) }))
+      : portals.map((p) => ({ ...p, searchUrl: p.baseUrl }));
+    res.json({ portals: enriched });
+  });
+
+  app.post('/api/portals', (req, res) => {
+    const body = req.body || {};
+    const name = String(body.name || '').trim();
+    const baseUrl = String(body.baseUrl || '').trim();
+    if (!name || !baseUrl) {
+      return res.status(400).json({ error: 'name and baseUrl are required' });
+    }
+    try {
+      const parsed = new URL(baseUrl);
+      if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('bad protocol');
+    } catch {
+      return res.status(400).json({ error: 'baseUrl must be a valid http(s) URL' });
+    }
+    const created = store.createPortal({
+      name,
+      category: String(body.category || 'custom').trim().toLowerCase(),
+      region: String(body.region || 'Global').trim(),
+      remoteFriendly: body.remoteFriendly !== false,
+      baseUrl,
+      searchUrlTemplate: String(body.searchUrlTemplate || baseUrl).trim(),
+      description: String(body.description || '').trim(),
+      tags: Array.isArray(body.tags)
+        ? body.tags.map((t) => String(t).trim()).filter(Boolean)
+        : String(body.tags || '').split(',').map((t) => t.trim()).filter(Boolean),
+      isFavorite: Boolean(body.isFavorite),
+    });
+    return res.status(201).json(created);
+  });
+
+  app.patch('/api/portals/:id', (req, res) => {
+    const patch = pickAllowed(req.body, [
+      'name', 'category', 'region', 'remoteFriendly', 'baseUrl',
+      'searchUrlTemplate', 'description', 'tags', 'isFavorite',
+    ]);
+    if (typeof patch.tags === 'string') {
+      patch.tags = patch.tags.split(',').map((t) => t.trim()).filter(Boolean);
+    }
+    const updated = store.updatePortal(req.params.id, patch);
+    if (!updated) return res.status(404).json({ error: 'Portal not found' });
+    return res.json(updated);
+  });
+
+  app.delete('/api/portals/:id', (req, res) => {
+    if (!store.deletePortal(req.params.id)) return res.status(404).json({ error: 'Portal not found' });
+    return res.status(204).send();
+  });
+
+  app.post('/api/portals/chat-search', aiRateLimit, async (req, res) => {
+    const message = String((req.body && req.body.message) || '').trim();
+    if (!message) return res.status(400).json({ error: 'message is required' });
+    const portals = store.listPortals();
+    const result = await runPortalChatSearch(message, portals, {
+      useAi: (req.body && req.body.useAi) !== false,
+    });
+    return res.json(result);
+  });
+
+  app.get('/api/saved-searches', (req, res) => {
+    res.json({ searches: store.listSavedSearches() });
+  });
+
+  app.post('/api/saved-searches', (req, res) => {
+    const body = req.body || {};
+    const queryText = String(body.queryText || '').trim();
+    if (!queryText) return res.status(400).json({ error: 'queryText is required' });
+    const saved = store.createSavedSearch({
+      name: String(body.name || queryText).trim(),
+      queryText,
+      role: body.role || null,
+      location: body.location || null,
+      workMode: body.workMode || null,
+      portals: Array.isArray(body.portals) ? body.portals : [],
+    });
+    return res.status(201).json(saved);
+  });
+
+  app.delete('/api/saved-searches/:id', (req, res) => {
+    if (!store.deleteSavedSearch(req.params.id)) return res.status(404).json({ error: 'Saved search not found' });
+    return res.status(204).send();
   });
 
   // ─── Stats, Goals, Export / Import ────────────────────

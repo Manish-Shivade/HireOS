@@ -288,3 +288,72 @@ test('outreach, interview prep, interviews .ics export, contacts, stats funnel, 
     await srv.close();
   }
 });
+
+test('portals seeded, custom portal CRUD, quick filters, chat search, saved searches, and custom CV sections', async () => {
+  const srv = await startTestServer();
+  try {
+    const initial = await srv.req('GET', '/api/portals');
+    assert.equal(initial.status, 200);
+    assert.ok(initial.json.portals.length >= 18);
+
+    const atsOnly = await srv.req('GET', '/api/portals?category=ats&query=Senior%20SRE&location=Remote');
+    assert.equal(atsOnly.status, 200);
+    assert.ok(atsOnly.json.portals.every((p) => p.category === 'ats'));
+    assert.ok(atsOnly.json.portals[0].searchUrl.includes('Senior'));
+
+    const custom = await srv.req('POST', '/api/portals', {
+      name: 'Himalayas',
+      category: 'remote',
+      region: 'Global',
+      baseUrl: 'https://himalayas.app/jobs',
+      searchUrlTemplate: 'https://himalayas.app/jobs/{slug}',
+      tags: 'remote,async',
+      isFavorite: true,
+    });
+    assert.equal(custom.status, 201);
+    assert.equal(custom.json.isFavorite, true);
+
+    const chat = await srv.req('POST', '/api/portals/chat-search', {
+      message: 'Find remote Senior SRE Kubernetes jobs paying $160k+ on Greenhouse and Ashby',
+      useAi: false,
+    });
+    assert.equal(chat.status, 200);
+    assert.equal(chat.json.workMode, 'remote');
+    assert.equal(chat.json.salaryHint, '$160k+');
+    assert.ok(chat.json.results.length >= 2);
+    assert.ok(chat.json.results.some((r) => r.name.includes('Greenhouse')));
+
+    const saved = await srv.req('POST', '/api/saved-searches', {
+      name: 'Remote SRE',
+      queryText: 'Find remote Senior SRE Kubernetes jobs',
+      role: 'Senior SRE',
+      location: 'Remote',
+    });
+    assert.equal(saved.status, 201);
+
+    const delPortal = await srv.req('DELETE', `/api/portals/${custom.json.id}`);
+    assert.equal(delPortal.status, 204);
+
+    // Custom sections in Master Profile render in MD, TXT, HTML, and DOCX
+    const profileWithCustom = {
+      ...SAMPLE_PROFILE,
+      custom_sections: [{ title: 'Awards & Talks', items: ['KubeCon Speaker 2025', 'Reliability Excellence Award'] }],
+    };
+    await srv.req('PUT', '/api/profile/master', { data: profileWithCustom });
+    const gen = await srv.req('POST', '/api/cv/generate', {
+      jobDescription: SAMPLE_JD,
+      useAi: false,
+      variants: [{ strategy: 'ats-balanced', theme: 'engineeringresumes', name: 'With Custom' }],
+    });
+    const vid = gen.json.variants[0].id;
+    const md = await srv.req('GET', `/api/cv/variants/${vid}/export/md`);
+    assert.ok(md.text.includes('## Awards & Talks'));
+    assert.ok(md.text.includes('KubeCon Speaker 2025'));
+    const txt = await srv.req('GET', `/api/cv/variants/${vid}/export/txt`);
+    assert.ok(txt.text.includes('AWARDS & TALKS'));
+    const html = await srv.req('GET', `/api/cv/variants/${vid}/export/html`);
+    assert.ok(html.text.includes('Awards &amp; Talks'));
+  } finally {
+    await srv.close();
+  }
+});

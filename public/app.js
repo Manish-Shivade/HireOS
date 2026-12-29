@@ -10,6 +10,9 @@ const state = {
   leads: [],
   contacts: [],
   variants: [],
+  portals: [],
+  portalCategory: 'all',
+  savedSearches: [],
   masterProfile: null,
   activeVariant: null,
   previewTimer: null,
@@ -63,11 +66,203 @@ function switchView(view) {
   document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
   if (view === 'dashboard') loadDashboard();
+  if (view === 'portals') loadPortals();
   if (view === 'pipeline') loadPipeline();
   if (view === 'leads') loadLeads();
   if (view === 'studio') loadStudio();
   if (view === 'contacts') loadContacts();
   if (view === 'settings') loadSettings();
+}
+
+// ─── Job Search Portals & Chat Search ────────────────────
+const PORTAL_CATEGORIES = [
+  ['all', 'All'],
+  ['favorites', '★ Favorites'],
+  ['general', 'General'],
+  ['tech', 'Tech'],
+  ['startup', 'Startups'],
+  ['ats', 'ATS Direct'],
+  ['remote', 'Remote'],
+  ['contract', 'Contract'],
+  ['regional', 'Regional'],
+  ['custom', 'Custom'],
+];
+
+async function loadPortals() {
+  if (!$('portalCategoryPills').dataset.init) {
+    $('portalCategoryPills').dataset.init = '1';
+    $('portalCategoryPills').innerHTML = PORTAL_CATEGORIES.map(([id, label]) =>
+      `<button type="button" class="cat-pill ${id === 'all' ? 'active' : ''}" data-pcat="${id}">${label}</button>`
+    ).join('');
+    $('portalCategoryPills').querySelectorAll('[data-pcat]').forEach((b) => {
+      b.onclick = () => {
+        state.portalCategory = b.dataset.pcat;
+        $('portalCategoryPills').querySelectorAll('[data-pcat]').forEach((x) => x.classList.toggle('active', x.dataset.pcat === state.portalCategory));
+        loadPortals();
+      };
+    });
+  }
+
+  const params = new URLSearchParams();
+  if (state.portalCategory === 'favorites') params.set('favoritesOnly', 'true');
+  else if (state.portalCategory !== 'all') params.set('category', state.portalCategory);
+  const region = $('portalRegionFilter').value;
+  if (region && region !== 'all') params.set('region', region);
+  if ($('portalRemoteOnly').checked) params.set('remoteOnly', 'true');
+  const filterText = $('portalFilterText').value.trim();
+  if (filterText) params.set('q', filterText);
+  const q = $('portalRoleQuery').value.trim();
+  const loc = $('portalLocQuery').value.trim();
+  if (q) params.set('query', q);
+  if (loc) params.set('location', loc);
+
+  const [pRes, sRes] = await Promise.all([
+    api(`/api/portals?${params}`),
+    api('/api/saved-searches'),
+  ]);
+  state.portals = pRes.portals;
+  state.savedSearches = sRes.searches;
+
+  $('portalCount').textContent = state.portals.length;
+  $('portalsGrid').innerHTML = state.portals.length
+    ? state.portals.map((p) => `
+      <div class="portal-card ${p.isFavorite ? 'fav' : ''}">
+        <div class="portal-head">
+          <div>
+            <strong>${esc(p.name)}</strong><br>
+            <span class="badge badge-blue">${esc(p.category)}</span>
+            <span class="badge">${esc(p.region)}</span>
+            ${p.remoteFriendly ? '<span class="badge badge-green">Remote</span>' : ''}
+          </div>
+          <button type="button" class="star-btn ${p.isFavorite ? 'active' : ''}" data-fav-portal="${p.id}" title="Toggle favorite">★</button>
+        </div>
+        <p class="hint" style="margin:2px 0;">${esc(p.description || '')}</p>
+        ${p.tags?.length ? `<div class="kw-chips">${p.tags.map((t) => `<span class="kw">${esc(t)}</span>`).join('')}</div>` : ''}
+        <div class="btn-row" style="margin-top:auto;padding-top:6px;">
+          <a class="btn btn-sm btn-primary" href="${esc(p.searchUrl || p.baseUrl)}" target="_blank" rel="noopener">${q || loc ? 'Search Portal ↗' : 'Open ↗'}</a>
+          <button type="button" class="btn btn-sm btn-secondary" data-edit-portal="${p.id}">Edit</button>
+          <button type="button" class="btn btn-sm btn-danger" data-del-portal="${p.id}">×</button>
+        </div>
+      </div>`).join('')
+    : '<p class="empty-state">No portals match these filters. Clear filters or click <strong>+ Add Portal</strong>.</p>';
+
+  $('portalsGrid').querySelectorAll('[data-fav-portal]').forEach((b) => {
+    b.onclick = async () => {
+      const p = state.portals.find((x) => x.id === b.dataset.favPortal);
+      if (!p) return;
+      await api(`/api/portals/${p.id}`, { method: 'PATCH', body: JSON.stringify({ isFavorite: !p.isFavorite }) });
+      loadPortals();
+    };
+  });
+  $('portalsGrid').querySelectorAll('[data-edit-portal]').forEach((b) => {
+    b.onclick = () => {
+      const p = state.portals.find((x) => x.id === b.dataset.editPortal);
+      if (p) openPortalModal(p);
+    };
+  });
+  $('portalsGrid').querySelectorAll('[data-del-portal]').forEach((b) => {
+    b.onclick = async () => {
+      await api(`/api/portals/${b.dataset.delPortal}`, { method: 'DELETE' });
+      toast('Portal removed');
+      loadPortals();
+    };
+  });
+
+  $('savedSearchesBox').innerHTML = state.savedSearches.length
+    ? `<div class="hint" style="margin-bottom:4px;"><strong>Saved searches:</strong></div><div class="kw-chips">${state.savedSearches.map((s) => `<button type="button" class="chip-btn" data-run-saved="${s.id}">${esc(s.name)}</button>`).join('')}</div>`
+    : '';
+  $('savedSearchesBox').querySelectorAll('[data-run-saved]').forEach((b) => {
+    b.onclick = () => {
+      const s = state.savedSearches.find((x) => x.id === b.dataset.runSaved);
+      if (!s) return;
+      $('portalChatInput').value = s.queryText;
+      runPortalChat();
+    };
+  });
+}
+
+function openPortalModal(existing = null) {
+  openModal(existing ? `Edit Portal: ${existing.name}` : 'Add Custom Job Portal', `
+    <div class="grid-2">
+      <div class="field"><label>Portal Name *</label><input id="pfName" value="${esc(existing?.name || '')}" placeholder="e.g., Himalayas" /></div>
+      <div class="field"><label>Category</label><select id="pfCat">${['general', 'tech', 'startup', 'ats', 'remote', 'contract', 'regional', 'custom'].map((c) => `<option value="${c}" ${(existing?.category || 'custom') === c ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+      <div class="field"><label>Region</label><input id="pfRegion" value="${esc(existing?.region || 'Global')}" placeholder="Global, US, EU, India" /></div>
+      <div class="field"><label>Tags (comma-separated)</label><input id="pfTags" value="${esc((existing?.tags || []).join(', '))}" placeholder="remote, ai, direct" /></div>
+    </div>
+    <div class="field"><label>Base URL *</label><input id="pfBase" type="url" value="${esc(existing?.baseUrl || '')}" placeholder="https://himalayas.app/jobs" /></div>
+    <div class="field"><label>Search URL Template (optional — use <code>{query}</code>, <code>{location}</code>, <code>{slug}</code>)</label><input id="pfTpl" value="${esc(existing?.searchUrlTemplate || '')}" placeholder="https://himalayas.app/jobs/{slug}" /></div>
+    <div class="field"><label>Description</label><input id="pfDesc" value="${esc(existing?.description || '')}" placeholder="Why this portal is useful…" /></div>
+    <label class="checkbox-inline"><input type="checkbox" id="pfRemote" ${existing ? (existing.remoteFriendly ? 'checked' : '') : 'checked'} /> Remote-friendly</label>
+    <label class="checkbox-inline"><input type="checkbox" id="pfFav" ${existing?.isFavorite ? 'checked' : ''} /> Pin as favorite</label>
+    <button class="btn btn-primary" id="btnSavePortal" style="margin-top:8px;">${existing ? 'Save Changes' : 'Add Portal'}</button>
+  `, () => {
+    $('btnSavePortal').onclick = async () => {
+      const payload = {
+        name: $('pfName').value.trim(),
+        category: $('pfCat').value,
+        region: $('pfRegion').value.trim() || 'Global',
+        tags: $('pfTags').value.trim(),
+        baseUrl: $('pfBase').value.trim(),
+        searchUrlTemplate: $('pfTpl').value.trim() || $('pfBase').value.trim(),
+        description: $('pfDesc').value.trim(),
+        remoteFriendly: $('pfRemote').checked,
+        isFavorite: $('pfFav').checked,
+      };
+      if (!payload.name || !payload.baseUrl) { toast('Name and Base URL are required', true); return; }
+      try {
+        if (existing) await api(`/api/portals/${existing.id}`, { method: 'PATCH', body: JSON.stringify(payload) });
+        else await api('/api/portals', { method: 'POST', body: JSON.stringify(payload) });
+        closeModal();
+        toast(existing ? 'Portal updated!' : 'Custom portal added!');
+        loadPortals();
+      } catch (e) { toast(e.message, true); }
+    };
+  });
+}
+
+async function runPortalChat() {
+  const input = $('portalChatInput');
+  const msg = input.value.trim();
+  if (!msg) return;
+  const log = $('portalChatLog');
+  log.innerHTML += `<div class="chat-msg user">${esc(msg)}</div>`;
+  input.value = '';
+  log.scrollTop = log.scrollHeight;
+  try {
+    const res = await api('/api/portals/chat-search', { method: 'POST', body: JSON.stringify({ message: msg }) });
+    $('portalRoleQuery').value = res.query || '';
+    $('portalLocQuery').value = res.location || '';
+    const linksHtml = res.results.map((r) => `<a class="btn btn-sm btn-secondary" href="${esc(r.searchUrl)}" target="_blank" rel="noopener">${esc(r.name)} ↗</a>`).join(' ');
+    log.innerHTML += `<div class="chat-msg bot">
+      <div><strong>${esc(res.summary)}</strong></div>
+      <div class="btn-row" style="margin-top:6px;">${linksHtml}</div>
+      <div style="margin-top:6px;display:flex;justify-content:space-between;align-items:center;">
+        <small class="hint" style="margin:0;">Parsed via ${esc(res.provider)}</small>
+        <button type="button" class="link-btn" data-save-search="${esc(msg)}">Save search</button>
+      </div>
+    </div>`;
+    log.querySelectorAll('[data-save-search]').forEach((b) => {
+      b.onclick = async () => {
+        await api('/api/saved-searches', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: `${res.query}${res.location ? ` (${res.location})` : ''}`,
+            queryText: b.dataset.saveSearch,
+            role: res.query,
+            location: res.location,
+            workMode: res.workMode,
+            portals: res.results.map((r) => r.name),
+          }),
+        });
+        toast('Search saved!');
+        loadPortals();
+      };
+    });
+    log.scrollTop = log.scrollHeight;
+    loadPortals();
+  } catch (e) {
+    log.innerHTML += `<div class="chat-msg bot">${esc(e.message)}</div>`;
+  }
 }
 
 function switchStudioTab(tab) {
@@ -391,7 +586,18 @@ function textToSkillsArray(text) {
 function renderRepeatItem(container, type, item = {}) {
   const div = document.createElement('div');
   div.className = 'repeat-item';
-  if (type === 'exp') {
+  if (type === 'social') {
+    const nets = ['LinkedIn', 'GitHub', 'GitLab', 'Portfolio', 'StackOverflow', 'LeetCode', 'X', 'YouTube', 'ORCID', 'Telegram'];
+    div.innerHTML = `<div class="btn-row">
+      <select class="f-net" style="width:140px;">${nets.map((n) => `<option value="${n}" ${item.network === n ? 'selected' : ''}>${n}</option>`).join('')}</select>
+      <input class="f-user" style="flex:1;" placeholder="username or full URL" value="${esc(item.username || '')}" />
+      <button type="button" class="link-btn rm-item">Remove</button>
+    </div>`;
+  } else if (type === 'custom') {
+    div.innerHTML = `<div class="repeat-head"><span>Custom Section</span><button type="button" class="link-btn rm-item">Remove</button></div>
+      <input class="f-ctitle" placeholder="Section Title (e.g., Awards, Publications, Volunteer, Languages)" value="${esc(item.title || '')}" />
+      <textarea class="f-citems" rows="3" style="margin-top:6px;" placeholder="One item or bullet per line…">${esc((item.items || []).join('\n'))}</textarea>`;
+  } else if (type === 'exp') {
     div.innerHTML = `<div class="repeat-head"><span>Role</span><button type="button" class="link-btn rm-item">Remove</button></div>
       <div class="grid-2">
         <input class="f-company" placeholder="Company" value="${esc(item.company || '')}" />
@@ -399,6 +605,7 @@ function renderRepeatItem(container, type, item = {}) {
         <input class="f-location" placeholder="Location" value="${esc(item.location || '')}" />
         <div class="btn-row"><input class="f-start" placeholder="Start (2022-01)" value="${esc(item.start_date || '')}" /><input class="f-end" placeholder="End (present)" value="${esc(item.end_date || 'present')}" /></div>
       </div>
+      <input class="f-summary" style="margin-top:6px;" placeholder="Optional 1-line role summary / scope…" value="${esc(item.summary || '')}" />
       <textarea class="f-bullets" rows="3" style="margin-top:6px;" placeholder="One achievement bullet per line…">${esc((item.highlights || []).join('\n'))}</textarea>`;
   } else if (type === 'proj') {
     div.innerHTML = `<div class="repeat-head"><span>Project</span><button type="button" class="link-btn rm-item">Remove</button></div>
@@ -406,6 +613,7 @@ function renderRepeatItem(container, type, item = {}) {
         <input class="f-name" placeholder="Project Name" value="${esc(item.name || '')}" />
         <input class="f-url" placeholder="URL (optional)" value="${esc(item.url || '')}" />
       </div>
+      <input class="f-summary" style="margin-top:6px;" placeholder="Optional 1-line project summary…" value="${esc(item.summary || '')}" />
       <textarea class="f-bullets" rows="2" style="margin-top:6px;" placeholder="One bullet per line…">${esc((item.highlights || []).join('\n'))}</textarea>`;
   } else {
     div.innerHTML = `<div class="repeat-head"><span>Education</span><button type="button" class="link-btn rm-item">Remove</button></div>
@@ -414,7 +622,8 @@ function renderRepeatItem(container, type, item = {}) {
         <input class="f-deg" placeholder="Degree (e.g., B.S.)" value="${esc(item.degree || '')}" />
         <input class="f-area" placeholder="Field of Study" value="${esc(item.area || '')}" />
         <input class="f-date" placeholder="Year / Range" value="${esc(item.date || item.end_date || '')}" />
-      </div>`;
+      </div>
+      <input class="f-summary" style="margin-top:6px;" placeholder="Optional GPA, honors, or coursework…" value="${esc(item.summary || '')}" />`;
   }
   div.querySelector('.rm-item').onclick = () => div.remove();
   container.appendChild(div);
@@ -427,10 +636,8 @@ function populateMasterForm(data = {}) {
   $('mpPhone').value = data.phone || '';
   $('mpLocation').value = data.location || '';
   $('mpWebsite').value = data.website || '';
-  const li = (data.social_links || []).find((s) => s.network === 'LinkedIn');
-  const gh = (data.social_links || []).find((s) => s.network === 'GitHub');
-  $('mpLinkedIn').value = li ? li.username : '';
-  $('mpGitHub').value = gh ? gh.username : '';
+  $('mpSocialList').innerHTML = '';
+  (data.social_links || []).forEach((s) => renderRepeatItem($('mpSocialList'), 'social', s));
   $('mpSummary').value = data.summary || '';
   $('mpSkills').value = skillsArrayToText(data.skills);
   $('mpCerts').value = (data.certifications || []).join('\n');
@@ -441,12 +648,11 @@ function populateMasterForm(data = {}) {
   (data.projects || []).forEach((p) => renderRepeatItem($('mpProjList'), 'proj', p));
   $('mpEduList').innerHTML = '';
   (data.education || []).forEach((e) => renderRepeatItem($('mpEduList'), 'edu', e));
+  $('mpCustomList').innerHTML = '';
+  (data.custom_sections || []).forEach((cs) => renderRepeatItem($('mpCustomList'), 'custom', cs));
 }
 
 function collectMasterForm() {
-  const socials = [];
-  if ($('mpLinkedIn').value.trim()) socials.push({ network: 'LinkedIn', username: $('mpLinkedIn').value.trim() });
-  if ($('mpGitHub').value.trim()) socials.push({ network: 'GitHub', username: $('mpGitHub').value.trim() });
   return {
     name: $('mpName').value.trim(),
     headline: $('mpHeadline').value.trim(),
@@ -454,7 +660,10 @@ function collectMasterForm() {
     phone: $('mpPhone').value.trim(),
     location: $('mpLocation').value.trim(),
     website: $('mpWebsite').value.trim(),
-    social_links: socials,
+    social_links: [...$('mpSocialList').querySelectorAll('.repeat-item')].map((el) => ({
+      network: el.querySelector('.f-net').value,
+      username: el.querySelector('.f-user').value.trim(),
+    })).filter((s) => s.username),
     summary: $('mpSummary').value.trim(),
     skills: textToSkillsArray($('mpSkills').value),
     experience: [...$('mpExpList').querySelectorAll('.repeat-item')].map((el) => ({
@@ -463,11 +672,13 @@ function collectMasterForm() {
       location: el.querySelector('.f-location').value.trim(),
       start_date: el.querySelector('.f-start').value.trim(),
       end_date: el.querySelector('.f-end').value.trim(),
+      summary: el.querySelector('.f-summary').value.trim(),
       highlights: el.querySelector('.f-bullets').value.split('\n').map((l) => l.trim()).filter(Boolean),
     })).filter((e) => e.company || e.position),
     projects: [...$('mpProjList').querySelectorAll('.repeat-item')].map((el) => ({
       name: el.querySelector('.f-name').value.trim(),
       url: el.querySelector('.f-url').value.trim(),
+      summary: el.querySelector('.f-summary').value.trim(),
       highlights: el.querySelector('.f-bullets').value.split('\n').map((l) => l.trim()).filter(Boolean),
     })).filter((p) => p.name),
     education: [...$('mpEduList').querySelectorAll('.repeat-item')].map((el) => ({
@@ -475,8 +686,13 @@ function collectMasterForm() {
       degree: el.querySelector('.f-deg').value.trim(),
       area: el.querySelector('.f-area').value.trim(),
       date: el.querySelector('.f-date').value.trim(),
+      summary: el.querySelector('.f-summary').value.trim(),
     })).filter((e) => e.institution || e.area),
     certifications: $('mpCerts').value.split('\n').map((l) => l.trim()).filter(Boolean),
+    custom_sections: [...$('mpCustomList').querySelectorAll('.repeat-item')].map((el) => ({
+      title: el.querySelector('.f-ctitle').value.trim(),
+      items: el.querySelector('.f-citems').value.split('\n').map((l) => l.trim()).filter(Boolean),
+    })).filter((cs) => cs.title && cs.items.length),
   };
 }
 
@@ -576,7 +792,7 @@ async function openVariantEditor(id) {
   $('edColor').value = v.accentColor || '';
   $('edPageSize').value = v.pageSize || 'us-letter';
   $('edBoldKw').checked = Boolean(v.boldMatchedKeywords);
-  $('edSectionOrder').value = (v.profile.section_order || ['summary', 'experience', 'skills', 'projects', 'education', 'certifications']).join(', ');
+  $('edSectionOrder').value = (v.profile.section_order || ['summary', 'experience', 'skills', 'projects', 'education', 'certifications', 'custom_sections']).join(', ');
   $('edPName').value = v.profile.name || '';
   $('edPHeadline').value = v.profile.headline || '';
   $('edPSummary').value = v.profile.summary || '';
@@ -584,17 +800,12 @@ async function openVariantEditor(id) {
   $('edPCerts').value = (v.profile.certifications || []).join('\n');
   $('edAppLink').value = v.applicationId || '';
 
-  $('edExpEditor').innerHTML = (v.profile.experience || []).map((e, i) => `
-    <div class="repeat-item" data-ed-exp="${i}">
-      <strong>${esc(e.position)} — ${esc(e.company)}</strong>
-      <textarea rows="3" class="ed-exp-bullets" style="margin-top:4px;">${esc((e.highlights || []).join('\n'))}</textarea>
-    </div>`).join('') || '<p class="hint">No experience entries.</p>';
-
-  $('edProjEditor').innerHTML = (v.profile.projects || []).map((p, i) => `
-    <div class="repeat-item" data-ed-proj="${i}">
-      <strong>${esc(p.name)}</strong>
-      <textarea rows="2" class="ed-proj-bullets" style="margin-top:4px;">${esc((p.highlights || []).join('\n'))}</textarea>
-    </div>`).join('') || '<p class="hint">No project entries.</p>';
+  $('edExpEditor').innerHTML = '';
+  (v.profile.experience || []).forEach((e) => renderRepeatItem($('edExpEditor'), 'exp', e));
+  $('edProjEditor').innerHTML = '';
+  (v.profile.projects || []).forEach((p) => renderRepeatItem($('edProjEditor'), 'proj', p));
+  $('edCustomEditor').innerHTML = '';
+  (v.profile.custom_sections || []).forEach((cs) => renderRepeatItem($('edCustomEditor'), 'custom', cs));
 
   renderEditorMeta(v.atsReport, v.diffWarnings);
   scheduleLivePreview();
@@ -608,18 +819,25 @@ function collectEditorProfile() {
   base.skills = textToSkillsArray($('edPSkills').value);
   base.certifications = $('edPCerts').value.split('\n').map((l) => l.trim()).filter(Boolean);
   base.section_order = $('edSectionOrder').value.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
-  $('edExpEditor').querySelectorAll('[data-ed-exp]').forEach((el) => {
-    const idx = Number(el.dataset.edExp);
-    if (base.experience[idx]) {
-      base.experience[idx].highlights = el.querySelector('.ed-exp-bullets').value.split('\n').map((l) => l.trim()).filter(Boolean);
-    }
-  });
-  $('edProjEditor').querySelectorAll('[data-ed-proj]').forEach((el) => {
-    const idx = Number(el.dataset.edProj);
-    if (base.projects[idx]) {
-      base.projects[idx].highlights = el.querySelector('.ed-proj-bullets').value.split('\n').map((l) => l.trim()).filter(Boolean);
-    }
-  });
+  base.experience = [...$('edExpEditor').querySelectorAll('.repeat-item')].map((el) => ({
+    company: el.querySelector('.f-company').value.trim(),
+    position: el.querySelector('.f-position').value.trim(),
+    location: el.querySelector('.f-location').value.trim(),
+    start_date: el.querySelector('.f-start').value.trim(),
+    end_date: el.querySelector('.f-end').value.trim(),
+    summary: el.querySelector('.f-summary').value.trim(),
+    highlights: el.querySelector('.f-bullets').value.split('\n').map((l) => l.trim()).filter(Boolean),
+  })).filter((e) => e.company || e.position);
+  base.projects = [...$('edProjEditor').querySelectorAll('.repeat-item')].map((el) => ({
+    name: el.querySelector('.f-name').value.trim(),
+    url: el.querySelector('.f-url').value.trim(),
+    summary: el.querySelector('.f-summary').value.trim(),
+    highlights: el.querySelector('.f-bullets').value.split('\n').map((l) => l.trim()).filter(Boolean),
+  })).filter((p) => p.name);
+  base.custom_sections = [...$('edCustomEditor').querySelectorAll('.repeat-item')].map((el) => ({
+    title: el.querySelector('.f-ctitle').value.trim(),
+    items: el.querySelector('.f-citems').value.split('\n').map((l) => l.trim()).filter(Boolean),
+  })).filter((cs) => cs.title && cs.items.length);
   return base;
 }
 
@@ -721,7 +939,19 @@ function openAddJobModal(isLead = false) {
 // ─── Wire up events ──────────────────────────────────────
 document.addEventListener('DOMContentLoaded', async () => {
   document.querySelectorAll('.nav-btn').forEach((b) => b.onclick = () => switchView(b.dataset.view));
+  document.querySelectorAll('[data-jump-view]').forEach((b) => b.onclick = () => switchView(b.dataset.jumpView));
   document.querySelectorAll('.subtab').forEach((b) => b.onclick = () => switchStudioTab(b.dataset.studioTab));
+
+  // Portals controls
+  $('btnAddPortal').onclick = () => openPortalModal(null);
+  $('btnPortalChatSend').onclick = () => runPortalChat();
+  $('portalChatInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') runPortalChat(); });
+  document.querySelectorAll('[data-chat-prompt]').forEach((b) => {
+    b.onclick = () => { $('portalChatInput').value = b.dataset.chatPrompt; runPortalChat(); };
+  });
+  ['portalRoleQuery', 'portalLocQuery', 'portalFilterText'].forEach((id) => $(id).addEventListener('input', () => loadPortals()));
+  $('portalRegionFilter').onchange = () => loadPortals();
+  $('portalRemoteOnly').onchange = () => loadPortals();
   document.querySelectorAll('.seg-btn').forEach((b) => b.onclick = () => {
     document.querySelectorAll('.seg-btn').forEach((x) => x.classList.remove('active'));
     b.classList.add('active');
@@ -799,9 +1029,40 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   // Studio controls
+  $('btnAddSocial').onclick = () => renderRepeatItem($('mpSocialList'), 'social');
   $('btnAddExp').onclick = () => renderRepeatItem($('mpExpList'), 'exp');
   $('btnAddProj').onclick = () => renderRepeatItem($('mpProjList'), 'proj');
   $('btnAddEdu').onclick = () => renderRepeatItem($('mpEduList'), 'edu');
+  $('btnAddCustom').onclick = () => renderRepeatItem($('mpCustomList'), 'custom');
+  $('btnEdAddExp').onclick = () => { renderRepeatItem($('edExpEditor'), 'exp'); scheduleLivePreview(); };
+  $('btnEdAddProj').onclick = () => { renderRepeatItem($('edProjEditor'), 'proj'); scheduleLivePreview(); };
+  $('btnEdAddCustom').onclick = () => { renderRepeatItem($('edCustomEditor'), 'custom'); scheduleLivePreview(); };
+  $('btnSyncToMaster').onclick = async () => {
+    if (!state.activeVariant) return;
+    const data = collectEditorProfile();
+    await api('/api/profile/master', { method: 'PUT', body: JSON.stringify({ data }) });
+    populateMasterForm(data);
+    toast('Synced edited CV changes back to Master Profile!');
+  };
+  $('btnExportProfile').onclick = () => {
+    const data = collectMasterForm();
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${(data.name || 'profile').replace(/[^a-z0-9]+/gi, '_')}_master.json`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+  $('inputImportProfile').onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const json = JSON.parse(await file.text());
+      populateMasterForm(json.profile || json.data || json);
+      toast('Profile JSON loaded — click Save Master to persist.');
+    } catch (err) { toast(`Invalid JSON: ${err.message}`, true); }
+    e.target.value = '';
+  };
 
   $('btnSaveMaster').onclick = async () => {
     const data = collectMasterForm();
@@ -898,6 +1159,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     .forEach((id) => { $(id).addEventListener('input', scheduleLivePreview); $(id).addEventListener('change', scheduleLivePreview); });
   $('edExpEditor').addEventListener('input', scheduleLivePreview);
   $('edProjEditor').addEventListener('input', scheduleLivePreview);
+  $('edCustomEditor').addEventListener('input', scheduleLivePreview);
 
   $('btnEdSave').onclick = async () => {
     if (!state.activeVariant) return;

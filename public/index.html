@@ -17,10 +17,12 @@
     </div>
     <nav class="main-nav" id="mainNav">
       <button type="button" class="nav-btn active" data-view="dashboard">Dashboard</button>
+      <button type="button" class="nav-btn" data-view="portals">Portals</button>
       <button type="button" class="nav-btn" data-view="pipeline">Pipeline</button>
       <button type="button" class="nav-btn" data-view="leads">Leads</button>
       <button type="button" class="nav-btn" data-view="studio">CV Studio</button>
       <button type="button" class="nav-btn" data-view="contacts">Contacts</button>
+      <button type="button" class="nav-btn" data-view="guide">Guide</button>
       <button type="button" class="nav-btn" data-view="settings">Settings</button>
     </nav>
     <div class="topbar-meta">
@@ -71,6 +73,64 @@
           <div class="card-head"><h3>Follow-Ups &amp; Stale Alerts</h3></div>
           <div id="alertsBox"></div>
         </div>
+      </div>
+    </section>
+
+    <!-- ── PORTALS & CHAT SEARCH ─────────────────────── -->
+    <section class="view" id="view-portals">
+      <div class="grid-2" style="align-items:start;">
+        <div class="card">
+          <div class="card-head">
+            <h3>Chat Job Search Assistant</h3>
+            <span class="badge badge-blue">Smart + AI</span>
+          </div>
+          <p class="hint">Describe what you want in plain English — HireOS builds clickable search links across the best portals.</p>
+          <div id="portalChatLog" class="chat-log">
+            <div class="chat-msg bot">Try: <em>"Remote Senior SRE jobs with Kubernetes paying $160k+ on Greenhouse, Ashby, and LinkedIn"</em></div>
+          </div>
+          <div class="quick-prompts">
+            <button type="button" class="chip-btn" data-chat-prompt="Remote Senior SRE Kubernetes AWS jobs paying $160k+">Remote SRE $160k+</button>
+            <button type="button" class="chip-btn" data-chat-prompt="Fresh DevOps roles on Greenhouse, Lever, and Ashby">ATS Direct DevOps</button>
+            <button type="button" class="chip-btn" data-chat-prompt="Startup Platform Engineer roles with equity on YC and Wellfound">Startup Equity</button>
+            <button type="button" class="chip-btn" data-chat-prompt="Cloud Engineer roles in India on Naukri and LinkedIn">India Cloud</button>
+          </div>
+          <div class="btn-row" style="margin-top:8px;">
+            <input type="text" id="portalChatInput" style="flex:1;" placeholder="Ask for roles, skills, salary, remote, or specific portals…" />
+            <button type="button" class="btn btn-primary" id="btnPortalChatSend">Search</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>Quick Portal Search Bar</h3>
+            <button type="button" class="btn btn-sm btn-primary" id="btnAddPortal">+ Add Portal</button>
+          </div>
+          <div class="grid-2">
+            <div class="field"><label>Role / Keywords</label><input type="text" id="portalRoleQuery" placeholder="e.g., Senior SRE Kubernetes" /></div>
+            <div class="field"><label>Location</label><input type="text" id="portalLocQuery" placeholder="e.g., Remote, New York, India" /></div>
+          </div>
+          <div class="toolbar" style="margin-bottom:8px;">
+            <input type="text" id="portalFilterText" class="search-input" placeholder="Filter portals by name or tag…" />
+            <select id="portalRegionFilter" style="width:auto;">
+              <option value="all">All regions</option>
+              <option value="Global">Global</option>
+              <option value="US">US / CA</option>
+              <option value="EU">EU / UK</option>
+              <option value="India">India</option>
+            </select>
+            <label class="checkbox-inline"><input type="checkbox" id="portalRemoteOnly" /> Remote</label>
+          </div>
+          <div id="portalCategoryPills" class="cat-pills"></div>
+          <div id="savedSearchesBox" style="margin-top:10px;"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>Job Search Portals (<span id="portalCount">0</span>)</h3>
+          <span class="hint">Click ★ to favorite, edit any URL template, or add your own custom boards.</span>
+        </div>
+        <div id="portalsGrid" class="portals-grid"></div>
       </div>
     </section>
 
@@ -134,9 +194,13 @@
           <div class="card">
             <div class="card-head">
               <h3>Master Candidate Profile</h3>
-              <button type="button" class="btn btn-sm btn-primary" id="btnSaveMaster">Save Master Profile</button>
+              <div class="btn-row">
+                <label class="btn btn-sm btn-secondary file-btn">Import JSON<input type="file" id="inputImportProfile" accept=".json" hidden /></label>
+                <button type="button" class="btn btn-sm btn-secondary" id="btnExportProfile">Export JSON</button>
+                <button type="button" class="btn btn-sm btn-primary" id="btnSaveMaster">Save Master</button>
+              </div>
             </div>
-            <p class="hint">Saved permanently in SQLite. Used as the single source of truth for all tailored CV variants.</p>
+            <p class="hint">Saved permanently in SQLite. Add anything you need — social links, summaries, roles, projects, education, certs, or custom sections.</p>
             <div class="grid-2">
               <div class="field"><label>Full Name *</label><input type="text" id="mpName" placeholder="Jane Doe" /></div>
               <div class="field"><label>Headline / Current Role</label><input type="text" id="mpHeadline" placeholder="Senior Software Engineer" /></div>
@@ -144,9 +208,12 @@
               <div class="field"><label>Phone</label><input type="text" id="mpPhone" placeholder="+1 415 555 0142" /></div>
               <div class="field"><label>Location</label><input type="text" id="mpLocation" placeholder="San Francisco, CA" /></div>
               <div class="field"><label>Website / Portfolio</label><input type="text" id="mpWebsite" placeholder="https://janedoe.dev" /></div>
-              <div class="field"><label>LinkedIn</label><input type="text" id="mpLinkedIn" placeholder="linkedin.com/in/janedoe" /></div>
-              <div class="field"><label>GitHub</label><input type="text" id="mpGitHub" placeholder="github.com/janedoe" /></div>
             </div>
+            <div class="card-subhead">
+              <h4>Social &amp; Profile Links (LinkedIn, GitHub, Portfolio, etc.)</h4>
+              <button type="button" class="btn btn-sm btn-ghost" id="btnAddSocial">+ Add Link</button>
+            </div>
+            <div id="mpSocialList"></div>
             <div class="field"><label>Professional Summary</label><textarea id="mpSummary" rows="3" placeholder="2–3 lines summarizing your impact and core strengths…"></textarea></div>
             <div class="field">
               <label>Skills (one category per line: <code>Label: skill1, skill2</code>)</label>
@@ -171,6 +238,11 @@
               <label>Certifications (one per line)</label>
               <textarea id="mpCerts" rows="2" placeholder="AWS Solutions Architect Associate&#10;CKA — Certified Kubernetes Administrator"></textarea>
             </div>
+            <div class="card-subhead">
+              <h4>Custom Sections (Awards, Publications, Volunteer, Languages, Talks…)</h4>
+              <button type="button" class="btn btn-sm btn-ghost" id="btnAddCustom">+ Add Section</button>
+            </div>
+            <div id="mpCustomList"></div>
           </div>
 
           <div class="card">
@@ -253,11 +325,25 @@
             <div class="field"><label>Target Headline</label><input type="text" id="edPHeadline" /></div>
             <div class="field"><label>Summary</label><textarea id="edPSummary" rows="3"></textarea></div>
             <div class="field"><label>Skills (<code>Category: skill1, skill2</code> per line)</label><textarea id="edPSkills" rows="4"></textarea></div>
-            <div class="card-subhead"><h4>Experience Bullets</h4></div>
+            <div class="card-subhead">
+              <h4>Experience</h4>
+              <button type="button" class="btn btn-sm btn-ghost" id="btnEdAddExp">+ Add Role</button>
+            </div>
             <div id="edExpEditor"></div>
-            <div class="card-subhead"><h4>Project Bullets</h4></div>
+            <div class="card-subhead">
+              <h4>Projects</h4>
+              <button type="button" class="btn btn-sm btn-ghost" id="btnEdAddProj">+ Add Project</button>
+            </div>
             <div id="edProjEditor"></div>
             <div class="field"><label>Certifications (one per line)</label><textarea id="edPCerts" rows="2"></textarea></div>
+            <div class="card-subhead">
+              <h4>Custom Sections</h4>
+              <button type="button" class="btn btn-sm btn-ghost" id="btnEdAddCustom">+ Add Section</button>
+            </div>
+            <div id="edCustomEditor"></div>
+            <div class="btn-row" style="margin:8px 0;">
+              <button type="button" class="btn btn-sm btn-secondary" id="btnSyncToMaster">Sync Changes → Master Profile</button>
+            </div>
             <div class="field"><label>Link to Application</label><select id="edAppLink"></select></div>
           </div>
 
@@ -285,6 +371,80 @@
         <button type="button" class="btn btn-primary" id="btnNewContact">+ Add Contact</button>
       </div>
       <div class="card"><div id="contactsList"></div></div>
+    </section>
+
+    <!-- ── GUIDE ─────────────────────────────────────── -->
+    <section class="view" id="view-guide">
+      <div class="card">
+        <div class="card-head">
+          <h3>HireOS Quick Start Guide</h3>
+          <span class="badge badge-green">5-Minute Setup</span>
+        </div>
+        <div class="guide-steps">
+          <div class="guide-step">
+            <div class="step-num">1</div>
+            <div>
+              <strong>Build your Master Profile once</strong>
+              <p class="hint">Go to <strong>CV Studio</strong>, add your contact info, social links, experience, skills, projects, education, certifications, and any <em>Custom Sections</em> (Awards, Languages, Publications, Volunteer). Hit <strong>Save Master</strong> (or import/export JSON).</p>
+              <button type="button" class="btn btn-sm btn-secondary" data-jump-view="studio">Open CV Studio</button>
+            </div>
+          </div>
+          <div class="guide-step">
+            <div class="step-num">2</div>
+            <div>
+              <strong>Find great roles via Portals &amp; Chat Search</strong>
+              <p class="hint">Use the <strong>Portals</strong> tab to search 20+ pre-loaded job boards (LinkedIn, HiringCafe, Greenhouse, Lever, Ashby, Workday, Wellfound, Levels.fyi, RemoteOK, Naukri, Dice, etc.), add your own custom portals, use quick category filters, or type naturally in the <strong>Chat Job Search Assistant</strong>.</p>
+              <button type="button" class="btn btn-sm btn-secondary" data-jump-view="portals">Open Portals</button>
+            </div>
+          </div>
+          <div class="guide-step">
+            <div class="step-num">3</div>
+            <div>
+              <strong>Save Leads &amp; Check Red Flags</strong>
+              <p class="hint">Paste a job posting URL or full JD into <strong>Leads</strong>. HireOS extracts keywords, seniority, remote/hybrid mode, salary clues, and ghost-job/culture warnings, and prevents duplicate entries. Click <strong>Apply</strong> to convert a lead into an application and auto-score it.</p>
+              <button type="button" class="btn btn-sm btn-secondary" data-jump-view="leads">Open Leads</button>
+            </div>
+          </div>
+          <div class="guide-step">
+            <div class="step-num">4</div>
+            <div>
+              <strong>Generate Multiple Tailored CVs &amp; Edit Every One</strong>
+              <p class="hint">In <strong>CV Studio</strong>, paste the target JD and generate up to 5 strategy variants across 9 ATS-verified themes. Compare their ATS scores side-by-side, click <strong>Edit &amp; Preview</strong> to customize any line/section/theme, check anti-hallucination warnings, click <strong>Pick Winner</strong>, and export as <strong>PDF, DOCX, HTML, MD, or TXT</strong>.</p>
+            </div>
+          </div>
+          <div class="guide-step">
+            <div class="step-num">5</div>
+            <div>
+              <strong>Track Pipeline, Interviews &amp; Follow-Ups</strong>
+              <p class="hint">Use <strong>Pipeline</strong> (Kanban or Table view) to manage stages, add timeline notes, schedule interview rounds (download <code>.ics</code> calendar invites), generate cover letters / referral DMs / thank-you notes, and create interview prep kits. Check <strong>Dashboard</strong> for funnel conversion rates and stale alerts.</p>
+              <button type="button" class="btn btn-sm btn-secondary" data-jump-view="pipeline">Open Pipeline</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>How to Use Chat Job Search</h3>
+          <ul class="guide-list">
+            <li><code>"Remote Senior SRE Kubernetes jobs paying $160k+"</code> — auto-picks remote-friendly favorite portals &amp; builds exact search links.</li>
+            <li><code>"Fresh DevOps roles on Greenhouse, Lever, and Ashby"</code> — focuses on direct company ATS boards to apply before aggregators.</li>
+            <li><code>"Startup Backend Engineer equity on YC and Wellfound"</code> — targets startup boards automatically.</li>
+            <li><code>"Cloud Engineer roles in India on Naukri"</code> — sets regional filter &amp; builds Naukri slug URLs.</li>
+          </ul>
+          <p class="hint">Add any custom portal URL template using <code>{query}</code>, <code>{location}</code>, and <code>{slug}</code> placeholders.</p>
+        </div>
+        <div class="card">
+          <h3>ATS, AI &amp; Export Tips</h3>
+          <ul class="guide-list">
+            <li><strong>Best ATS themes:</strong> <em>Engineering Resumes</em>, <em>Jake / SB2Nov Minimal</em>, and <em>Harvard Executive</em> use ultra-clean single-column layouts.</li>
+            <li><strong>Anti-hallucination check:</strong> HireOS flags any new percentage, metric, or skill in a tailored variant that wasn't in your Master Profile so you always stay truthful.</li>
+            <li><strong>Missing a section?</strong> Add unlimited <em>Custom Sections</em>, social links, roles, or projects in Master Studio — or add directly in the Live Editor and click <strong>Sync Changes → Master Profile</strong>.</li>
+            <li><strong>No AI key needed:</strong> Deterministic ATS keyword scoring &amp; CV tailoring always work offline. Add <code>GEMINI_API_KEY</code>, <code>ANTHROPIC_API_KEY</code>, <code>OPENAI_API_KEY</code>, or <code>OLLAMA_BASE_URL</code> in <code>.env</code> for deeper AI rewrites and chat parsing.</li>
+            <li><strong>Security &amp; backups:</strong> Set <code>HIREOS_TOKEN</code> before exposing HireOS on a server, and export full JSON backups regularly under <strong>Settings</strong>.</li>
+          </ul>
+        </div>
+      </div>
     </section>
 
     <!-- ── SETTINGS ──────────────────────────────────── -->
