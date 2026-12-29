@@ -13,6 +13,10 @@ const state = {
   portals: [],
   portalCategory: 'all',
   savedSearches: [],
+  discMode: 'radar',
+  radarCompanies: [],
+  radarJobs: [],
+  radarFilters: { q: '', verdict: 'all', workMode: 'all', ats: 'all', triageStatus: '', minScore: 0, maxAgeDays: 0, sort: 'fit_desc' },
   masterProfile: null,
   activeVariant: null,
   previewTimer: null,
@@ -156,6 +160,7 @@ async function loadPortals() {
     api(`/api/portals?${params}`),
     api('/api/saved-searches'),
   ]);
+  loadRadar();
   state.portals = pRes.portals;
   state.savedSearches = sRes.searches;
 
@@ -214,6 +219,202 @@ async function loadPortals() {
       $('portalChatInput').value = s.queryText;
       runPortalChat();
     };
+  });
+}
+
+// ─── Hiring.cafe-Style Live Target-Company ATS Radar ─────
+function avatarColor(name) {
+  const palette = ['#2563eb', '#059669', '#7c3aed', '#d97706', '#dc2626', '#0891b2', '#4f46e5', '#be185d'];
+  let hash = 0;
+  for (const ch of String(name || 'H')) hash = ((hash << 5) - hash) + ch.charCodeAt(0);
+  return palette[Math.abs(hash) % palette.length];
+}
+
+function companyInitials(name) {
+  return String(name || '?').trim().split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
+}
+
+function applyTheme(theme) {
+  const t = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = t;
+  localStorage.setItem('hireos_theme', t);
+  const btn = $('btnThemeToggle');
+  if (btn) btn.textContent = t === 'dark' ? '☀ Light' : '☾ Dark';
+}
+
+function updateRadarFilterBadge() {
+  const f = state.radarFilters;
+  const active = [];
+  if (f.verdict !== 'all') active.push(`Verdict: ${f.verdict}`);
+  if (f.workMode !== 'all') active.push(`Mode: ${f.workMode}`);
+  if (f.ats !== 'all') active.push(`ATS: ${f.ats}`);
+  if (f.triageStatus) active.push(`Status: ${f.triageStatus}`);
+  if (f.minScore > 0) active.push(`Fit ≥ ${f.minScore}%`);
+  if (f.maxAgeDays > 0) active.push(`≤ ${f.maxAgeDays}d`);
+
+  const badge = $('radarFilterBadge');
+  badge.textContent = active.length;
+  badge.classList.toggle('hidden', active.length === 0);
+
+  const strip = $('radarActivePills');
+  if (active.length) {
+    strip.classList.remove('hidden');
+    strip.innerHTML = active.map((a) => `<span class="badge badge-blue">${esc(a)}</span>`).join('');
+  } else {
+    strip.classList.add('hidden');
+    strip.innerHTML = '';
+  }
+}
+
+async function loadRadar() {
+  const f = state.radarFilters;
+  const params = new URLSearchParams();
+  if (f.q) params.set('q', f.q);
+  if (f.verdict !== 'all') params.set('verdict', f.verdict);
+  if (f.workMode !== 'all') params.set('workMode', f.workMode);
+  if (f.ats !== 'all') params.set('ats', f.ats);
+  if (f.triageStatus) params.set('triageStatus', f.triageStatus);
+  if (f.minScore > 0) params.set('minScore', String(f.minScore));
+  if (f.maxAgeDays > 0) params.set('maxAgeDays', String(f.maxAgeDays));
+  params.set('sort', f.sort || 'fit_desc');
+
+  const [cRes, jRes] = await Promise.all([
+    api('/api/radar/companies'),
+    api(`/api/radar/jobs?${params}`),
+  ]);
+  state.radarCompanies = cRes.companies;
+  state.radarJobs = jRes.jobs;
+  $('radarCompCount').textContent = state.radarCompanies.length;
+  updateRadarFilterBadge();
+
+  const countEl = $('radarJobsCount');
+  countEl.innerHTML = state.radarJobs.length
+    ? `Showing <strong>${state.radarJobs.length}</strong> live posting(s) across <strong>${state.radarCompanies.length}</strong> target companies`
+    : 'No scanned jobs match yet — click <strong>Scan Open Roles</strong> to fetch live Greenhouse, Lever &amp; Ashby boards.';
+
+  const grid = $('radarJobsGrid');
+  if (!state.radarJobs.length) {
+    grid.innerHTML = '';
+    return;
+  }
+  grid.innerHTML = state.radarJobs.map((j) => {
+    const vCls = j.verdict === 'apply' ? 'badge-green' : j.verdict === 'skip' ? 'badge-red' : 'badge-amber';
+    const ageLabel = j.ageDays === null ? '' : (j.ageDays === 0 ? 'Today' : `${j.ageDays}d ago`);
+    const openBadge = j.isOpen === true ? '<span class="badge badge-green">Live</span>' : j.isOpen === false ? '<span class="badge badge-red">Closed</span>' : '';
+    return `<article class="job-card verdict-${esc(j.verdict)}">
+      <div class="job-card-head">
+        <div class="company-avatar" style="background:${avatarColor(j.company)};">${esc(companyInitials(j.company))}</div>
+        <div style="min-width:0;flex:1;">
+          <h4 class="job-card-title">${esc(j.role)}</h4>
+          <div class="job-card-sub">${esc(j.company)}${j.location ? ` · ${esc(j.location)}` : ''}</div>
+        </div>
+        <div class="job-fit-pill">
+          <div class="fit-big" style="color:var(${j.verdict === 'apply' ? '--green' : j.verdict === 'skip' ? '--red' : '--amber'});">${j.fitScore}%</div>
+          <div class="fit-sub">${'★'.repeat(j.fitRating)}${'☆'.repeat(5 - j.fitRating)}</div>
+        </div>
+      </div>
+      <div class="job-pills">
+        <span class="badge ${vCls}">${esc(j.verdict.toUpperCase())}</span>
+        ${j.workMode ? `<span class="badge badge-blue">${esc(j.workMode)}</span>` : ''}
+        ${j.salaryRange ? `<span class="badge badge-green">${esc(j.salaryRange)}</span>` : ''}
+        ${ageLabel ? `<span class="badge">${esc(ageLabel)}</span>` : ''}
+        <span class="badge">${esc(j.ats)}</span>
+        ${j.department ? `<span class="badge">${esc(j.department)}</span>` : ''}
+        ${openBadge}
+      </div>
+      <div class="job-actions">
+        <button type="button" class="btn btn-sm btn-primary" data-rj-tailor="${j.id}">Tailor CV</button>
+        <button type="button" class="btn btn-sm btn-secondary" data-rj-apply="${j.id}">Apply</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-rj-save="${j.id}">${j.triageStatus === 'saved' ? 'Saved ★' : 'Save'}</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-rj-skip="${j.id}">Skip</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-rj-check="${j.id}" title="Check if posting is still open">Open?</button>
+        <a class="btn btn-sm btn-ghost" href="${esc(j.url)}" target="_blank" rel="noopener">View ↗</a>
+      </div>
+    </article>`;
+  }).join('');
+
+  grid.querySelectorAll('[data-rj-tailor]').forEach((b) => {
+    b.onclick = () => {
+      const j = state.radarJobs.find((x) => x.id === b.dataset.rjTailor);
+      if (!j) return;
+      switchView('studio'); switchStudioTab('generate');
+      $('stJobUrl').value = j.url || '';
+      $('stTargetRole').value = j.role || '';
+      $('stJd').value = j.jobDescription || '';
+      toast(`Loaded ${j.company} — ${j.role} into CV Studio!`);
+    };
+  });
+  grid.querySelectorAll('[data-rj-apply]').forEach((b) => {
+    b.onclick = async () => {
+      await api(`/api/radar/jobs/${b.dataset.rjApply}/promote`, { method: 'POST', body: JSON.stringify({ action: 'apply' }) });
+      toast('Promoted to Applied & auto-scored!');
+      loadRadar();
+    };
+  });
+  grid.querySelectorAll('[data-rj-save]').forEach((b) => {
+    b.onclick = async () => {
+      await api(`/api/radar/jobs/${b.dataset.rjSave}/promote`, { method: 'POST', body: JSON.stringify({ action: 'lead' }) });
+      toast('Saved to Leads!');
+      loadRadar();
+    };
+  });
+  grid.querySelectorAll('[data-rj-skip]').forEach((b) => {
+    b.onclick = async () => {
+      await api(`/api/radar/jobs/${b.dataset.rjSkip}`, { method: 'PATCH', body: JSON.stringify({ triageStatus: 'skipped' }) });
+      loadRadar();
+    };
+  });
+  grid.querySelectorAll('[data-rj-check]').forEach((b) => {
+    b.onclick = async () => {
+      b.textContent = '…';
+      const res = await api(`/api/radar/jobs/${b.dataset.rjCheck}/check-open`, { method: 'POST' });
+      toast(res.message, res.open === false);
+      loadRadar();
+    };
+  });
+}
+
+function openRadarCompaniesModal() {
+  openModal('Target Companies (Live ATS Radar)', `
+    <p class="hint">Add any public <strong>Greenhouse</strong>, <strong>Lever</strong>, or <strong>Ashby</strong> board slug. Official JSON APIs — zero scraping bans or CAPTCHAs.</p>
+    <div class="grid-2" style="margin-bottom:8px;">
+      <input id="rcName" placeholder="Display Name (e.g., HashiCorp)" />
+      <select id="rcAts">
+        <option value="greenhouse">Greenhouse</option>
+        <option value="lever">Lever</option>
+        <option value="ashby">Ashby</option>
+      </select>
+    </div>
+    <div class="btn-row" style="margin-bottom:12px;">
+      <input id="rcSlug" style="flex:1;" placeholder="Board slug (e.g., hashicorp)" />
+      <button type="button" class="btn btn-primary btn-sm" id="btnAddRadarComp">+ Add Company</button>
+    </div>
+    <div id="rcList">
+      ${state.radarCompanies.map((c) => `
+        <div class="list-row">
+          <div><strong>${esc(c.name)}</strong> <span class="badge">${esc(c.ats)}</span> <code>${esc(c.slug)}</code><br><small class="hint">${c.lastScannedAt ? `Last scan: ${c.lastJobCount} jobs` : 'Not scanned yet'}</small></div>
+          <button type="button" class="btn btn-sm btn-danger" data-del-rc="${c.id}">×</button>
+        </div>`).join('')}
+    </div>
+  `, () => {
+    $('btnAddRadarComp').onclick = async () => {
+      try {
+        await api('/api/radar/companies', {
+          method: 'POST',
+          body: JSON.stringify({ name: $('rcName').value.trim(), ats: $('rcAts').value, slug: $('rcSlug').value.trim() }),
+        });
+        toast('Target company added!');
+        await loadRadar();
+        openRadarCompaniesModal();
+      } catch (e) { toast(e.message, true); }
+    };
+    $('modalBody').querySelectorAll('[data-del-rc]').forEach((b) => {
+      b.onclick = async () => {
+        await api(`/api/radar/companies/${b.dataset.delRc}`, { method: 'DELETE' });
+        await loadRadar();
+        openRadarCompaniesModal();
+      };
+    });
   });
 }
 
@@ -1971,6 +2172,63 @@ document.addEventListener('DOMContentLoaded', async () => {
     e.target.value = '';
   };
 
+  $('btnThemeToggle').onclick = () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    applyTheme(next);
+  };
+  document.querySelectorAll('[data-disc-mode]').forEach((b) => {
+    b.onclick = () => {
+      state.discMode = b.dataset.discMode;
+      document.querySelectorAll('[data-disc-mode]').forEach((x) => x.classList.toggle('active', x.dataset.discMode === state.discMode));
+      $('discRadarPane').classList.toggle('hidden', state.discMode !== 'radar');
+      $('discPortalsPane').classList.toggle('hidden', state.discMode !== 'portals');
+    };
+  });
+  $('btnManageRadarCompanies').onclick = () => openRadarCompaniesModal();
+  $('btnScanRadar').onclick = async () => {
+    const btn = $('btnScanRadar');
+    btn.disabled = true; btn.textContent = 'Scanning…';
+    try {
+      const res = await api('/api/radar/scan', { method: 'POST', body: JSON.stringify({}) });
+      toast(`Scanned ${res.scannedCompanies} boards · ${res.foundJobs} roles (${res.newJobs} new)${res.errors.length ? ` · ${res.errors.length} board error(s)` : ''}`);
+      await loadRadar();
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; btn.textContent = 'Scan Open Roles'; }
+  };
+  $('radarSearchInput').addEventListener('input', (e) => {
+    state.radarFilters.q = e.target.value.trim();
+    clearTimeout(state._rqT);
+    state._rqT = setTimeout(loadRadar, 180);
+  });
+  $('btnOpenRadarFilters').onclick = () => $('filterDrawer').classList.remove('hidden');
+  $('btnCloseFilterDrawer').onclick = () => $('filterDrawer').classList.add('hidden');
+  $('rfMinScore').oninput = (e) => { $('rfMinScoreLabel').textContent = `${e.target.value}%`; };
+  $('btnApplyRadarFilters').onclick = () => {
+    state.radarFilters.verdict = $('rfVerdict').value;
+    state.radarFilters.workMode = $('rfWorkMode').value;
+    state.radarFilters.ats = $('rfAts').value;
+    state.radarFilters.triageStatus = $('rfStatus').value;
+    state.radarFilters.minScore = Number($('rfMinScore').value) || 0;
+    state.radarFilters.maxAgeDays = Number($('rfMaxAge').value) || 0;
+    state.radarFilters.sort = $('rfSort').value;
+    $('filterDrawer').classList.add('hidden');
+    loadRadar();
+  };
+  $('btnResetRadarFilters').onclick = () => {
+    state.radarFilters = { q: '', verdict: 'all', workMode: 'all', ats: 'all', triageStatus: '', minScore: 0, maxAgeDays: 0, sort: 'fit_desc' };
+    $('radarSearchInput').value = '';
+    $('rfVerdict').value = 'all';
+    $('rfWorkMode').value = 'all';
+    $('rfAts').value = 'all';
+    $('rfStatus').value = '';
+    $('rfMinScore').value = '0';
+    $('rfMinScoreLabel').textContent = '0%';
+    $('rfMaxAge').value = '0';
+    $('rfSort').value = 'fit_desc';
+    $('filterDrawer').classList.add('hidden');
+    loadRadar();
+  };
+
   $('btnToggleSidebar').onclick = () => {
     const prefs = loadLayoutPrefs();
     prefs.sidebar = !prefs.sidebar;
@@ -1992,6 +2250,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 });
 
 async function boot() {
+  applyTheme(localStorage.getItem('hireos_theme') || 'light');
   applyLayoutPrefs();
   try {
     const info = await api('/api/info');

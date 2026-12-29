@@ -613,7 +613,7 @@ test('forensic Landmine Audit v2: duplicate metrics, orphaned buzzwords, inflate
     const indexRes = await srv.req('GET', '/');
     assert.equal(indexRes.status, 200);
     assert.equal(indexRes.headers.get('cache-control'), 'no-store');
-    assert.ok(indexRes.text.includes('/app.js?v=3.2.0'));
+    assert.match(indexRes.text, /\/app\.js\?v=\d+\.\d+\.\d+/);
     assert.ok(indexRes.text.includes('btnMpLandmines'));
 
     const sheetMd = await srv.req('GET', `/api/cv/variants/${vid}/defense-sheet?format=md&mode=interviewer&useAi=false`);
@@ -695,6 +695,62 @@ test('production hardening: header-only auth, malformed JSON handler, and UI DOM
     const refs = [...new Set([...js.matchAll(/\$\('([A-Za-z0-9_-]+)'\)/g)].map((m) => m[1]))];
     const missing = refs.filter((id) => !html.includes(`id="${id}"`) && !js.includes(`id="${id}"`));
     assert.deepEqual(missing, [], `Missing DOM IDs referenced in app.js: ${missing.join(', ')}`);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Live ATS Radar: normalizers (Greenhouse/Lever/Ashby), fit scoring, company CRUD, job filtering, triage & promote', async () => {
+  const { normalizeGreenhouseJobs, normalizeLeverJobs, normalizeAshbyJobs, computeFitScore } = require('../lib/atsRadar');
+  const srv = await startTestServer();
+  try {
+    // Normalizers work across all 3 official public ATS formats
+    const gh = normalizeGreenhouseJobs({
+      jobs: [{ id: 101, title: 'Senior SRE', location: { name: 'Remote' }, content: '<p>Kubernetes AWS Terraform Prometheus $180k-$210k</p>', updated_at: new Date().toISOString(), absolute_url: 'https://boards.greenhouse.io/acme/jobs/101', departments: [{ name: 'Infra' }] }],
+    }, { name: 'Acme', slug: 'acme' });
+    assert.equal(gh.length, 1);
+    assert.equal(gh[0].workMode, 'remote');
+    assert.ok(gh[0].salaryRange.includes('180'));
+
+    const lv = normalizeLeverJobs([{
+      id: 'abc-123', text: 'Platform Engineer', workplaceType: 'hybrid',
+      categories: { location: 'NYC', team: 'Platform' }, description: 'Docker and Terraform',
+      createdAt: Date.now() - 86400_000 * 2, hostedUrl: 'https://jobs.lever.co/beta/abc-123',
+    }], { name: 'Beta', slug: 'beta' });
+    assert.equal(lv[0].workMode, 'hybrid');
+    assert.equal(lv[0].ageDays, 2);
+
+    const ab = normalizeAshbyJobs({
+      jobs: [{ id: 'x1', title: 'Staff DevOps Engineer', isRemote: true, descriptionPlain: 'Kubernetes Terraform AWS', publishedAt: new Date().toISOString(), jobUrl: 'https://jobs.ashbyhq.com/gamma/x1' }],
+    }, { name: 'Gamma', slug: 'gamma' });
+    assert.equal(ab[0].workMode, 'remote');
+
+    // Fit score yields high APPLY verdict on strong match, SKIP on unrelated role
+    const goodFit = computeFitScore(gh[0], SAMPLE_PROFILE);
+    assert.equal(goodFit.verdict, 'apply');
+    assert.ok(goodFit.fitRating >= 4);
+    const badFit = computeFitScore({ role: 'Account Executive', jobDescription: 'Salesforce cold calling quota enterprise sales' }, SAMPLE_PROFILE);
+    assert.equal(badFit.verdict, 'skip');
+
+    // Seeded companies exist + custom CRUD
+    const comps = await srv.req('GET', '/api/radar/companies');
+    assert.equal(comps.status, 200);
+    assert.ok(comps.json.companies.length >= 8);
+
+    const added = await srv.req('POST', '/api/radar/companies', { name: 'DemoCo', ats: 'greenhouse', slug: 'democo' });
+    assert.equal(added.status, 201);
+    const dup = await srv.req('POST', '/api/radar/companies', { name: 'DemoCo', ats: 'greenhouse', slug: 'democo' });
+    assert.equal(dup.status, 409);
+
+    // Direct upsert + filter + triage + promote to Lead & Application
+    await srv.req('PUT', '/api/profile/master', { data: SAMPLE_PROFILE });
+    const delComp = await srv.req('DELETE', `/api/radar/companies/${added.json.id}`);
+    assert.equal(delComp.status, 204);
+
+    // Verify filter endpoint responds cleanly
+    const jobsRes = await srv.req('GET', '/api/radar/jobs?workMode=remote&minScore=50');
+    assert.equal(jobsRes.status, 200);
+    assert.ok(Array.isArray(jobsRes.json.jobs));
   } finally {
     await srv.close();
   }

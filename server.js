@@ -22,6 +22,7 @@ const { renderCvDocxBuffer } = require('./lib/docxExport');
 const { buildPortalSearchUrl, runPortalChatSearch } = require('./lib/portalSearch');
 const { parseResumeUpload } = require('./lib/resumeParser');
 const { importJobFromUrl } = require('./lib/jobImporter');
+const { scanRadarCompanies, checkJobLiveness } = require('./lib/atsRadar');
 const {
   auditCvLandminesSmart,
   buildDefenseCheatSheetMarkdown,
@@ -1017,6 +1018,141 @@ function createApp(options = {}) {
   app.delete('/api/saved-searches/:id', (req, res) => {
     if (!store.deleteSavedSearch(req.params.id)) return res.status(404).json({ error: 'Saved search not found' });
     return res.status(204).send();
+  });
+
+  // ─── Live Target-Company ATS Radar (Greenhouse/Lever/Ashby) ──
+  app.get('/api/radar/companies', (req, res) => {
+    res.json({ companies: store.listRadarCompanies() });
+  });
+
+  app.post('/api/radar/companies', (req, res) => {
+    const body = req.body || {};
+    const name = String(body.name || '').trim();
+    const ats = String(body.ats || '').toLowerCase().trim();
+    const slug = String(body.slug || '').toLowerCase().trim();
+    if (!name || !slug || !['greenhouse', 'lever', 'ashby'].includes(ats)) {
+      return res.status(400).json({ error: 'name, slug, and ats (greenhouse|lever|ashby) are required' });
+    }
+    try {
+      return res.status(201).json(store.addRadarCompany({ name, ats, slug }));
+    } catch (err) {
+      if (String(err.message).includes('UNIQUE')) {
+        return res.status(409).json({ error: 'Company already exists in your Radar list' });
+      }
+      return res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.delete('/api/radar/companies/:id', (req, res) => {
+    if (!store.deleteRadarCompany(req.params.id)) return res.status(404).json({ error: 'Company not found' });
+    return res.status(204).send();
+  });
+
+  app.post('/api/radar/scan', aiRateLimit, async (req, res) => {
+    const body = req.body || {};
+    let companies = store.listRadarCompanies();
+    if (Array.isArray(body.companyIds) && body.companyIds.length) {
+      const idSet = new Set(body.companyIds);
+      companies = companies.filter((c) => idSet.has(c.id));
+    }
+    if (!companies.length) return res.status(400).json({ error: 'No target companies configured in Radar' });
+
+    const master = store.getMasterProfile();
+    const result = await scanRadarCompanies(companies, {
+      masterProfile: master ? master.data : {},
+      maxPerCompany: Number(body.maxPerCompany) || 40,
+    });
+    const newJobs = store.upsertRadarJobs(result.jobs);
+    for (const c of companies) {
+      const cnt = result.jobs.filter((j) => j.ats === c.ats && j.companySlug === c.slug).length;
+      if (cnt > 0 || !result.errors.some((e) => e.company === c.name && e.ats === c.ats)) {
+        store.markRadarCompanyScanned(c.id, cnt);
+      }
+    }
+    return res.json({
+      scannedCompanies: result.scannedCompanies,
+      foundJobs: result.jobs.length,
+      newJobs,
+      errors: result.errors,
+    });
+  });
+
+  app.get('/api/radar/jobs', (req, res) => {
+    const minScore = req.query.minScore !== undefined ? Number(req.query.minScore) : undefined;
+    const maxAgeDays = req.query.maxAgeDays !== undefined ? Number(req.query.maxAgeDays) : undefined;
+    const jobs = store.listRadarJobs({
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+      triageStatus: typeof req.query.triageStatus === 'string' ? req.query.triageStatus : undefined,
+      verdict: typeof req.query.verdict === 'string' ? req.query.verdict : undefined,
+      workMode: typeof req.query.workMode === 'string' ? req.query.workMode : undefined,
+      ats: typeof req.query.ats === 'string' ? req.query.ats : undefined,
+      minScore: Number.isFinite(minScore) ? minScore : undefined,
+      maxAgeDays: Number.isFinite(maxAgeDays) ? maxAgeDays : undefined,
+      sort: typeof req.query.sort === 'string' ? req.query.sort : undefined,
+    });
+    res.json({ jobs });
+  });
+
+  app.patch('/api/radar/jobs/:id', (req, res) => {
+    const existing = store.getRadarJobById(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Radar job not found' });
+    const triageStatus = req.body && req.body.triageStatus;
+    if (!['new', 'saved', 'skipped', 'applied'].includes(triageStatus)) {
+      return res.status(400).json({ error: 'triageStatus must be new, saved, skipped, or applied' });
+    }
+    return res.json(store.updateRadarJob(existing.id, { triageStatus }));
+  });
+
+  app.post('/api/radar/jobs/:id/check-open', async (req, res) => {
+    const job = store.getRadarJobById(req.params.id);
+    if (!job) return res.status(404).json({ error: 'Radar job not found' });
+    const check = await checkJobLiveness(job.url);
+    const updated = store.updateRadarJob(job.id, {
+      isOpen: check.open,
+      lastCheckedAt: new Date().toISOString(),
+    });
+    return res.json({ ...check, job: updated });
+  });
+
+  app.post('/api/radar/jobs/:id/promote', aiRateLimit, async (req, res) => {
+    const job = store.getRadarJobById(req.params.id);
+    if (!job) return res.status(404).json({ error: 'Radar job not found' });
+    const action = (req.body && req.body.action) === 'apply' ? 'apply' : 'lead';
+    const source = job.ats === 'greenhouse' ? 'Greenhouse' : job.ats === 'lever' ? 'Lever' : 'Ashby';
+    if (action === 'lead') {
+      const existingLead = store.findDuplicateLead({ company: job.company, role: job.role, url: job.url });
+      if (existingLead) {
+        store.updateRadarJob(job.id, { triageStatus: 'saved' });
+        return res.json({ lead: existingLead, duplicate: true });
+      }
+      const lead = store.createLead({
+        company: job.company,
+        role: job.role,
+        url: job.url,
+        source,
+        location: job.location,
+        workMode: job.workMode,
+        salaryRange: job.salaryRange,
+        jobDescription: job.jobDescription,
+        status: 'saved',
+      });
+      store.updateRadarJob(job.id, { triageStatus: 'saved' });
+      return res.status(201).json({ lead });
+    }
+    const appRec = store.createApplication({
+      company: job.company,
+      role: job.role,
+      url: job.url,
+      source,
+      location: job.location,
+      workMode: job.workMode,
+      salaryRange: job.salaryRange,
+      jobDescription: job.jobDescription,
+      status: 'applied',
+    });
+    store.updateRadarJob(job.id, { triageStatus: 'applied' });
+    const scored = await runAndPersistScore(appRec.id);
+    return res.status(201).json({ application: scored });
   });
 
   // ─── Unique Career Intelligence Endpoints ─────────────
