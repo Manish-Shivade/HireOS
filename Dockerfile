@@ -8,13 +8,14 @@ RUN npm ci --omit=dev && npm cache clean --force
 
 COPY server.js ./
 COPY lib ./lib
+COPY public ./public
 
-# node:alpine ships a built-in unprivileged "node" user (uid 1000) —
-# use it instead of running the app as root
-RUN chown -R node:node /app
+# Persistent SQLite directory owned by the unprivileged node user
+RUN mkdir -p /app/data && chown -R node:node /app
 USER node
 
 ENV NODE_ENV=production
+ENV DB_PATH=/app/data/hireos.db
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \

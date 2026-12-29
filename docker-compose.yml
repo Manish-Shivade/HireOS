@@ -10,8 +10,19 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3000
+      - DB_PATH=/app/data/hireos.db
+      - HIREOS_TOKEN=${HIREOS_TOKEN:-}
+      - AI_PROVIDER=${AI_PROVIDER:-auto}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-2.5-flash}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
-      - ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-claude-sonnet-5}
+      - ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-claude-sonnet-4-20250514}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-}
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-llama3.1}
+    volumes:
+      - hireos-data:/app/data
     expose:
       - "3000"
     networks:
@@ -44,7 +55,10 @@ services:
       retries: 3
       start_period: 5s
 
-# ── Shared Private Network ───────────────────────────
+# ── Shared Private Network & Volume ──────────────────
+volumes:
+  hireos-data:
+
 networks:
   hireos-network:
     driver: bridge

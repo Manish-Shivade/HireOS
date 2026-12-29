@@ -1,240 +1,929 @@
+'use strict';
+
+const path = require('node:path');
+const crypto = require('node:crypto');
 const express = require('express');
-const { randomUUID } = require('crypto');
-const { scoreApplication } = require('./lib/scoring');
+const { createDatabase, VALID_LEAD_STATUSES, VALID_APP_STATUSES } = require('./lib/db');
+const {
+  analyzeAts,
+  analyzeJdRedFlags,
+  computeDiffAgainstMaster,
+  extractJdKeywords,
+} = require('./lib/atsAnalyzer');
+const {
+  AVAILABLE_THEMES,
+  VARIANT_STRATEGIES,
+  normalizeProfile,
+  profileToMarkdown,
+  profileToPlainText,
+  renderCvHtml,
+} = require('./lib/cvEngine');
+const { renderCvDocxBuffer } = require('./lib/docxExport');
+const {
+  getAiStatus,
+  scoreApplication,
+  tailorCvVariant,
+  generateOutreach,
+  generateInterviewPrep,
+} = require('./lib/ai');
 
-const app = express();
-const PORT = process.env.PORT || 3000;
+const LEAD_PATCH_FIELDS = [
+  'company', 'role', 'url', 'source', 'location', 'workMode', 'salaryRange',
+  'priority', 'tags', 'notes', 'jobDescription', 'status',
+];
+const APP_PATCH_FIELDS = [
+  'profileId', 'linkedVariantId', 'company', 'role', 'url', 'source', 'location',
+  'workMode', 'salaryRange', 'priority', 'tags', 'notes', 'companyNotes',
+  'jobDescription', 'status', 'followUpDate', 'coverLetter', 'outreachMessage',
+  'offerDetails',
+];
+const VALID_PRIORITIES = new Set(['low', 'medium', 'high']);
 
-app.use(express.json());
-
-// ─── In-memory data store ──────────────────────────────
-// NOTE: resets on restart — this is a single-user personal tracker,
-// not a multi-tenant service. Swap for a real DB before relying on it.
-let resume = { text: '', updatedAt: null };
-let leads = [];         // jobs you're considering — not yet applied
-let applications = [];  // jobs you've actually applied to
-
-const VALID_STATUSES = ['applied', 'interviewing', 'offer', 'rejected', 'withdrawn'];
-
-// ─── Helpers ────────────────────────────────────────────
-function findOr404(collection, id, res) {
-  const item = collection.find((x) => x.id === id);
-  if (!item) {
-    res.status(404).json({ error: 'Not found', id });
-    return null;
+function pickAllowed(body, allowed) {
+  const out = {};
+  if (!body || typeof body !== 'object') return out;
+  for (const key of allowed) {
+    if (Object.prototype.hasOwnProperty.call(body, key)) {
+      out[key] = body[key];
+    }
   }
-  return item;
+  return out;
 }
 
-async function runScoring(target) {
-  try {
-    const score = await scoreApplication({
-      resumeText: resume.text,
-      jobDescription: target.jobDescription,
-      company: target.company,
-      role: target.role
-    });
-    Object.assign(target, score);
-  } catch (err) {
-    target.probability = null;
-    target.reasoning = `Scoring failed: ${err.message}`;
-    target.scoredAt = null;
-  }
+function safeSlug(name) {
+  return (String(name || 'candidate').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'candidate') + '_CV';
 }
 
-// ─── Health check (infra — used by Docker/load balancers, not app data) ──
-app.get('/health', (req, res) => {
-  res.status(200).json({
-    status: 'healthy',
-    app: 'HireOS',
-    timestamp: new Date().toISOString(),
-    uptime: process.uptime()
+function tokensEqual(a, b) {
+  const ab = Buffer.from(String(a || ''));
+  const bb = Buffer.from(String(b || ''));
+  if (ab.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ab, bb);
+}
+
+function isBlockedHost(hostname) {
+  const h = String(hostname || '').toLowerCase();
+  if (!h || h === 'localhost' || h === '0.0.0.0' || h.endsWith('.local') || h.endsWith('.internal')) return true;
+  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+  if (h === '::1' || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80')) return true;
+  return false;
+}
+
+function stripHtmlToText(html) {
+  return String(html || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, '\n')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+function formatIcsDate(iso) {
+  const d = iso ? new Date(iso) : new Date();
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+}
+
+function createApp(options = {}) {
+  const store = options.store || createDatabase(options.dbPath);
+  const authToken = (options.authToken !== undefined ? options.authToken : process.env.HIREOS_TOKEN || '').trim();
+  const app = express();
+
+  app.use(express.json({ limit: '2mb' }));
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
   });
-});
 
-// ─── Root ───────────────────────────────────────────────
-app.get('/', (req, res) => {
-  res.status(200).json({
-    message: 'Welcome to HireOS',
-    version: '2.0.0',
-    description: 'Personal job search tracker with AI-estimated hire probability',
-    endpoints: {
-      health: 'GET    /health',
-      resume: 'GET    /api/resume\nPUT    /api/resume',
-      leads: 'GET    /api/leads\nPOST   /api/leads\nPATCH  /api/leads/:id\nDELETE /api/leads/:id\nPOST   /api/leads/:id/apply',
-      applications: 'GET    /api/applications\nGET    /api/applications/:id\nPOST   /api/applications\nPATCH  /api/applications/:id\nPOST   /api/applications/:id/score',
-      stats: 'GET    /api/stats'
+  const aiHits = new Map();
+  function aiRateLimit(req, res, next) {
+    const key = req.ip || 'local';
+    const now = Date.now();
+    const windowMs = 60_000;
+    const maxReq = Number(process.env.AI_RATE_LIMIT_PER_MIN || 30);
+    const list = (aiHits.get(key) || []).filter((t) => now - t < windowMs);
+    if (list.length >= maxReq) {
+      return res.status(429).json({ error: 'Rate limit exceeded for AI actions — wait a minute and retry.' });
+    }
+    list.push(now);
+    aiHits.set(key, list);
+    return next();
+  }
+
+  app.get('/health', (req, res) => {
+    res.status(200).json({
+      status: 'healthy',
+      app: 'HireOS',
+      version: '3.0.0',
+      timestamp: new Date().toISOString(),
+      uptime: process.uptime(),
+    });
+  });
+
+  app.use('/api', (req, res, next) => {
+    if (req.path === '/info' || req.path === '/auth/check') return next();
+    if (!authToken) return next();
+    const authHeader = req.get('authorization') || '';
+    const bearer = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+    const headerToken = req.get('x-hireos-token') || '';
+    const queryToken = typeof req.query.token === 'string' ? req.query.token : '';
+    const provided = bearer || headerToken || queryToken;
+    if (!provided || !tokensEqual(provided, authToken)) {
+      return res.status(401).json({ error: 'Unauthorized — provide valid HIREOS_TOKEN' });
+    }
+    return next();
+  });
+
+  app.get('/api/auth/check', (req, res) => {
+    if (!authToken) return res.json({ authRequired: false, authenticated: true });
+    const authHeader = req.get('authorization') || '';
+    const bearer = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+    const headerToken = req.get('x-hireos-token') || '';
+    const provided = bearer || headerToken;
+    return res.json({ authRequired: true, authenticated: Boolean(provided && tokensEqual(provided, authToken)) });
+  });
+
+  app.get('/api/info', (req, res) => {
+    res.json({
+      app: 'HireOS',
+      version: '3.0.0',
+      description: 'Personal Job Search OS with ATS CV Studio, Multi-Variant Editing & AI Scoring',
+      authRequired: Boolean(authToken),
+      ai: getAiStatus(),
+      themesCount: AVAILABLE_THEMES.length,
+      strategiesCount: VARIANT_STRATEGIES.length,
+    });
+  });
+
+  app.get('/api/ai/status', (req, res) => {
+    res.json(getAiStatus());
+  });
+
+  app.get('/api/themes', (req, res) => {
+    res.json({ themes: AVAILABLE_THEMES, strategies: VARIANT_STRATEGIES });
+  });
+
+  // ─── Profiles & Legacy Resume ─────────────────────────
+  app.get('/api/resume', (req, res) => {
+    res.json(store.getLegacyResume());
+  });
+
+  app.put('/api/resume', (req, res) => {
+    const { text } = req.body || {};
+    if (!text || typeof text !== 'string') {
+      return res.status(400).json({ error: 'text (string) is required' });
+    }
+    const updated = store.saveMasterProfile({ rawText: text });
+    return res.json({ text: updated.rawText, updatedAt: updated.updatedAt, profileId: updated.id });
+  });
+
+  app.get('/api/profile/master', (req, res) => {
+    res.json(store.getMasterProfile());
+  });
+
+  app.put('/api/profile/master', (req, res) => {
+    const { data, rawText, label } = req.body || {};
+    const normalized = data ? normalizeProfile(data) : undefined;
+    const derivedRaw = rawText !== undefined ? String(rawText) : normalized ? profileToPlainText(normalized) : undefined;
+    const updated = store.saveMasterProfile({
+      data: normalized,
+      rawText: derivedRaw,
+      label: label ? String(label).trim() : undefined,
+    });
+    res.json(updated);
+  });
+
+  app.get('/api/profiles', (req, res) => {
+    res.json({ profiles: store.listProfiles() });
+  });
+
+  app.post('/api/profiles', (req, res) => {
+    const { label, data, rawText } = req.body || {};
+    if (!label || typeof label !== 'string') {
+      return res.status(400).json({ error: 'label (string) is required' });
+    }
+    const normalized = normalizeProfile(data || {});
+    const created = store.createProfile({
+      label: label.trim(),
+      data: normalized,
+      rawText: rawText !== undefined ? String(rawText) : profileToPlainText(normalized),
+    });
+    return res.status(201).json(created);
+  });
+
+  app.patch('/api/profiles/:id', (req, res) => {
+    const { label, data, rawText } = req.body || {};
+    const patch = {};
+    if (label !== undefined) patch.label = String(label).trim();
+    if (data !== undefined) {
+      patch.data = normalizeProfile(data);
+      if (rawText === undefined) patch.rawText = profileToPlainText(patch.data);
+    }
+    if (rawText !== undefined) patch.rawText = String(rawText);
+    const updated = store.updateProfile(req.params.id, patch);
+    if (!updated) return res.status(404).json({ error: 'Profile not found' });
+    return res.json(updated);
+  });
+
+  app.delete('/api/profiles/:id', (req, res) => {
+    const current = store.getProfileById(req.params.id);
+    if (!current) return res.status(404).json({ error: 'Profile not found' });
+    if (current.isMaster) return res.status(400).json({ error: 'Cannot delete the master profile' });
+    store.deleteProfile(req.params.id);
+    return res.status(204).send();
+  });
+
+  // ─── JD Analyzer & URL Import ─────────────────────────
+  app.post('/api/jd/analyze', (req, res) => {
+    const { jobDescription } = req.body || {};
+    const keywords = extractJdKeywords(jobDescription || '');
+    const analysis = analyzeJdRedFlags(jobDescription || '');
+    res.json({ keywords, keywordCount: keywords.length, ...analysis });
+  });
+
+  app.post('/api/jd/import-url', async (req, res) => {
+    const { url } = req.body || {};
+    if (!url || typeof url !== 'string') return res.status(400).json({ error: 'url is required' });
+    let parsed;
+    try {
+      parsed = new URL(url.trim());
+    } catch {
+      return res.status(400).json({ error: 'Invalid URL' });
+    }
+    if (!['http:', 'https:'].includes(parsed.protocol) || isBlockedHost(parsed.hostname)) {
+      return res.status(400).json({ error: 'Only public HTTP/HTTPS job URLs are allowed' });
+    }
+    try {
+      const response = await fetch(parsed.toString(), {
+        signal: AbortSignal.timeout(10000),
+        headers: { 'User-Agent': 'HireOS/3.0 JobClipper' },
+      });
+      if (!response.ok) {
+        return res.status(502).json({ error: `Could not fetch URL (HTTP ${response.status})` });
+      }
+      const html = await response.text();
+      const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      const title = titleMatch ? stripHtmlToText(titleMatch[1]).slice(0, 160) : '';
+      const text = stripHtmlToText(html).slice(0, 16000);
+      return res.json({
+        url: parsed.toString(),
+        title,
+        jobDescription: text,
+        analysis: analyzeJdRedFlags(text),
+        keywords: extractJdKeywords(text),
+      });
+    } catch (err) {
+      return res.status(502).json({ error: `Failed to fetch URL: ${err.message}` });
     }
   });
-});
 
-// ─── Resume ─────────────────────────────────────────────
-app.get('/api/resume', (req, res) => {
-  res.json(resume);
-});
-
-app.put('/api/resume', (req, res) => {
-  const { text } = req.body;
-  if (!text || typeof text !== 'string') {
-    return res.status(400).json({ error: 'text (string) is required' });
-  }
-  resume = { text, updatedAt: new Date().toISOString() };
-  res.json(resume);
-});
-
-// ─── Leads (jobs you're considering) ───────────────────
-app.get('/api/leads', (req, res) => {
-  res.json({ leads });
-});
-
-app.post('/api/leads', (req, res) => {
-  const { company, role, source, notes, jobDescription } = req.body;
-  if (!company || !role) {
-    return res.status(400).json({ error: 'company and role are required' });
-  }
-  const lead = {
-    id: randomUUID(),
-    company,
-    role,
-    source: source || null,
-    notes: notes || null,
-    jobDescription: jobDescription || null,
-    status: 'considering',
-    dateFound: new Date().toISOString()
-  };
-  leads.push(lead);
-  res.status(201).json(lead);
-});
-
-app.patch('/api/leads/:id', (req, res) => {
-  const lead = findOr404(leads, req.params.id, res);
-  if (!lead) return;
-  Object.assign(lead, req.body, { id: lead.id });
-  res.json(lead);
-});
-
-app.delete('/api/leads/:id', (req, res) => {
-  const idx = leads.findIndex((x) => x.id === req.params.id);
-  if (idx === -1) return res.status(404).json({ error: 'Not found' });
-  leads.splice(idx, 1);
-  res.status(204).send();
-});
-
-// Convert a lead into an application and auto-score it
-app.post('/api/leads/:id/apply', async (req, res) => {
-  const lead = findOr404(leads, req.params.id, res);
-  if (!lead) return;
-
-  const application = {
-    id: randomUUID(),
-    leadId: lead.id,
-    company: lead.company,
-    role: lead.role,
-    jobDescription: lead.jobDescription,
-    status: 'applied',
-    dateApplied: new Date().toISOString(),
-    probability: null,
-    reasoning: null,
-    scoredAt: null
-  };
-  applications.push(application);
-  lead.status = 'applied';
-
-  await runScoring(application);
-  res.status(201).json(application);
-});
-
-// ─── Applications (jobs you've applied to) ─────────────
-app.get('/api/applications', (req, res) => {
-  res.json({ applications });
-});
-
-app.get('/api/applications/:id', (req, res) => {
-  const application = findOr404(applications, req.params.id, res);
-  if (application) res.json(application);
-});
-
-app.post('/api/applications', async (req, res) => {
-  const { company, role, jobDescription, status } = req.body;
-  if (!company || !role) {
-    return res.status(400).json({ error: 'company and role are required' });
-  }
-  if (status && !VALID_STATUSES.includes(status)) {
-    return res.status(400).json({ error: `status must be one of: ${VALID_STATUSES.join(', ')}` });
-  }
-  const application = {
-    id: randomUUID(),
-    leadId: null,
-    company,
-    role,
-    jobDescription: jobDescription || null,
-    status: status || 'applied',
-    dateApplied: new Date().toISOString(),
-    probability: null,
-    reasoning: null,
-    scoredAt: null
-  };
-  applications.push(application);
-
-  await runScoring(application);
-  res.status(201).json(application);
-});
-
-app.patch('/api/applications/:id', (req, res) => {
-  const application = findOr404(applications, req.params.id, res);
-  if (!application) return;
-  const { status } = req.body;
-  if (status && !VALID_STATUSES.includes(status)) {
-    return res.status(400).json({ error: `status must be one of: ${VALID_STATUSES.join(', ')}` });
-  }
-  Object.assign(application, req.body, { id: application.id });
-  res.json(application);
-});
-
-app.post('/api/applications/:id/score', async (req, res) => {
-  const application = findOr404(applications, req.params.id, res);
-  if (!application) return;
-  await runScoring(application);
-  res.json(application);
-});
-
-// ─── Stats (counts, statuses, top opportunities) ───────
-app.get('/api/stats', (req, res) => {
-  const byStatus = VALID_STATUSES.reduce((acc, s) => {
-    acc[s] = applications.filter((a) => a.status === s).length;
-    return acc;
-  }, {});
-
-  const scored = applications.filter((a) => typeof a.probability === 'number');
-  const averageProbability = scored.length
-    ? Math.round(scored.reduce((sum, a) => sum + a.probability, 0) / scored.length)
-    : null;
-
-  res.json({
-    totalLeads: leads.length,
-    totalApplications: applications.length,
-    byStatus,
-    averageProbability,
-    topOpportunities: [...scored]
-      .sort((a, b) => b.probability - a.probability)
-      .slice(0, 5)
-      .map((a) => ({
-        id: a.id,
-        company: a.company,
-        role: a.role,
-        probability: a.probability,
-        status: a.status
-      }))
+  // ─── Leads ────────────────────────────────────────────
+  app.get('/api/leads', (req, res) => {
+    const leads = store.listLeads({
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      source: typeof req.query.source === 'string' ? req.query.source : undefined,
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+    });
+    res.json({ leads });
   });
-});
 
-// ─── 404 handler ────────────────────────────────────────
-app.use((req, res) => {
-  res.status(404).json({ error: 'Route not found', path: req.path });
-});
+  app.post('/api/leads', (req, res) => {
+    const body = req.body || {};
+    const company = String(body.company || '').trim();
+    const role = String(body.role || '').trim();
+    if (!company || !role) {
+      return res.status(400).json({ error: 'company and role are required' });
+    }
+    const status = body.status || 'considering';
+    if (!VALID_LEAD_STATUSES.includes(status)) {
+      return res.status(400).json({ error: `status must be one of: ${VALID_LEAD_STATUSES.join(', ')}` });
+    }
+    const priority = body.priority || 'medium';
+    if (!VALID_PRIORITIES.has(priority)) {
+      return res.status(400).json({ error: 'priority must be low, medium, or high' });
+    }
+    if (!body.allowDuplicate) {
+      const dup = store.findDuplicateLead({ company, role, url: body.url || null });
+      if (dup) {
+        return res.status(409).json({ error: 'Duplicate lead already exists', existing: dup });
+      }
+    }
+    const jd = body.jobDescription ? String(body.jobDescription) : null;
+    const jdAnalysis = jd ? analyzeJdRedFlags(jd) : null;
+    const lead = store.createLead({
+      company,
+      role,
+      url: body.url ? String(body.url).trim() : null,
+      source: body.source ? String(body.source).trim() : null,
+      location: body.location ? String(body.location).trim() : null,
+      workMode: body.workMode || (jdAnalysis ? jdAnalysis.workMode : null),
+      salaryRange: body.salaryRange || (jdAnalysis ? jdAnalysis.salaryClue : null),
+      priority,
+      tags: Array.isArray(body.tags) ? body.tags.map((t) => String(t).trim()).filter(Boolean) : [],
+      notes: body.notes ? String(body.notes) : null,
+      jobDescription: jd,
+      status,
+      jdAnalysis,
+    });
+    return res.status(201).json(lead);
+  });
 
-// ─── Start Server ───────────────────────────────────────
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`HireOS running on port ${PORT}`);
-  console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
-});
+  app.patch('/api/leads/:id', (req, res) => {
+    const existing = store.getLeadById(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Lead not found' });
+    const patch = pickAllowed(req.body, LEAD_PATCH_FIELDS);
+    if (patch.status && !VALID_LEAD_STATUSES.includes(patch.status)) {
+      return res.status(400).json({ error: `status must be one of: ${VALID_LEAD_STATUSES.join(', ')}` });
+    }
+    if (patch.priority && !VALID_PRIORITIES.has(patch.priority)) {
+      return res.status(400).json({ error: 'priority must be low, medium, or high' });
+    }
+    if (patch.jobDescription !== undefined) {
+      patch.jdAnalysis = patch.jobDescription ? analyzeJdRedFlags(patch.jobDescription) : null;
+    }
+    return res.json(store.updateLead(req.params.id, patch));
+  });
+
+  app.delete('/api/leads/:id', (req, res) => {
+    if (!store.deleteLead(req.params.id)) return res.status(404).json({ error: 'Lead not found' });
+    return res.status(204).send();
+  });
+
+  async function runAndPersistScore(applicationId, profileId) {
+    const appRecord = store.getApplicationById(applicationId);
+    if (!appRecord) return null;
+    const profileObj = (profileId && store.getProfileById(profileId)) || store.getMasterProfile();
+    const resumeText = (profileObj && (profileObj.rawText || profileToPlainText(profileObj.data))) || '';
+    const score = await scoreApplication({
+      resumeText,
+      profile: profileObj ? profileObj.data : null,
+      jobDescription: appRecord.jobDescription,
+      company: appRecord.company,
+      role: appRecord.role,
+    });
+    const updated = store.updateApplication(applicationId, score);
+    if (typeof score.probability === 'number') {
+      store.logActivity('application', applicationId, 'scored', `Scored ${score.probability}% (${score.aiProvider || 'ai'})`);
+    }
+    return updated;
+  }
+
+  app.post('/api/leads/:id/apply', aiRateLimit, async (req, res) => {
+    const lead = store.getLeadById(req.params.id);
+    if (!lead) return res.status(404).json({ error: 'Lead not found' });
+    const existingApp = store.findApplicationByLeadId(lead.id);
+    if (existingApp || lead.status === 'applied') {
+      return res.status(409).json({
+        error: 'Lead has already been converted to an application',
+        existingApplication: existingApp || null,
+      });
+    }
+    const created = store.createApplication({
+      leadId: lead.id,
+      company: lead.company,
+      role: lead.role,
+      url: lead.url,
+      source: lead.source,
+      location: lead.location,
+      workMode: lead.workMode,
+      salaryRange: lead.salaryRange,
+      priority: lead.priority,
+      tags: lead.tags,
+      notes: lead.notes,
+      jobDescription: lead.jobDescription,
+      status: 'applied',
+    });
+    store.updateLead(lead.id, { status: 'applied' });
+    const scored = await runAndPersistScore(created.id);
+    return res.status(201).json(scored);
+  });
+
+  // ─── Applications ─────────────────────────────────────
+  app.get('/api/applications', (req, res) => {
+    const minProb = req.query.minProbability !== undefined ? Number(req.query.minProbability) : undefined;
+    const limit = req.query.limit !== undefined ? parseInt(req.query.limit, 10) : undefined;
+    const offset = req.query.offset !== undefined ? parseInt(req.query.offset, 10) : undefined;
+    const applications = store.listApplications({
+      status: typeof req.query.status === 'string' && req.query.status ? req.query.status : undefined,
+      source: typeof req.query.source === 'string' && req.query.source ? req.query.source : undefined,
+      minProbability: Number.isFinite(minProb) ? minProb : undefined,
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+      sort: typeof req.query.sort === 'string' ? req.query.sort : undefined,
+      limit,
+      offset,
+    });
+    res.json({ applications });
+  });
+
+  app.get('/api/applications/:id', (req, res) => {
+    const record = store.getApplicationById(req.params.id);
+    if (!record) return res.status(404).json({ error: 'Application not found' });
+    res.json({
+      ...record,
+      activities: store.getActivities('application', record.id),
+      interviews: store.listInterviews({ applicationId: record.id }),
+      contacts: store.listContacts({ applicationId: record.id }),
+      variants: store.listVariants({ applicationId: record.id }),
+    });
+  });
+
+  app.post('/api/applications', aiRateLimit, async (req, res) => {
+    const body = req.body || {};
+    const company = String(body.company || '').trim();
+    const role = String(body.role || '').trim();
+    if (!company || !role) {
+      return res.status(400).json({ error: 'company and role are required' });
+    }
+    const status = body.status || 'applied';
+    if (!VALID_APP_STATUSES.includes(status)) {
+      return res.status(400).json({ error: `status must be one of: ${VALID_APP_STATUSES.join(', ')}` });
+    }
+    const priority = body.priority || 'medium';
+    if (!VALID_PRIORITIES.has(priority)) {
+      return res.status(400).json({ error: 'priority must be low, medium, or high' });
+    }
+    const jd = body.jobDescription ? String(body.jobDescription) : null;
+    const jdAnalysis = jd ? analyzeJdRedFlags(jd) : null;
+    const created = store.createApplication({
+      company,
+      role,
+      url: body.url ? String(body.url).trim() : null,
+      source: body.source ? String(body.source).trim() : null,
+      location: body.location ? String(body.location).trim() : null,
+      workMode: body.workMode || (jdAnalysis ? jdAnalysis.workMode : null),
+      salaryRange: body.salaryRange || (jdAnalysis ? jdAnalysis.salaryClue : null),
+      priority,
+      tags: Array.isArray(body.tags) ? body.tags.map((t) => String(t).trim()).filter(Boolean) : [],
+      notes: body.notes ? String(body.notes) : null,
+      companyNotes: body.companyNotes ? String(body.companyNotes) : null,
+      jobDescription: jd,
+      status,
+      followUpDate: body.followUpDate || null,
+      profileId: body.profileId || null,
+    });
+    const scored = body.skipScore ? created : await runAndPersistScore(created.id, created.profileId);
+    return res.status(201).json(scored);
+  });
+
+  app.patch('/api/applications/:id', (req, res) => {
+    const existing = store.getApplicationById(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Application not found' });
+    const patch = pickAllowed(req.body, APP_PATCH_FIELDS);
+    if (patch.status && !VALID_APP_STATUSES.includes(patch.status)) {
+      return res.status(400).json({ error: `status must be one of: ${VALID_APP_STATUSES.join(', ')}` });
+    }
+    if (patch.priority && !VALID_PRIORITIES.has(patch.priority)) {
+      return res.status(400).json({ error: 'priority must be low, medium, or high' });
+    }
+    return res.json(store.updateApplication(req.params.id, patch));
+  });
+
+  app.delete('/api/applications/:id', (req, res) => {
+    if (!store.deleteApplication(req.params.id)) return res.status(404).json({ error: 'Application not found' });
+    return res.status(204).send();
+  });
+
+  app.post('/api/applications/:id/score', aiRateLimit, async (req, res) => {
+    const existing = store.getApplicationById(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Application not found' });
+    const scored = await runAndPersistScore(existing.id, (req.body && req.body.profileId) || existing.profileId);
+    return res.json(scored);
+  });
+
+  app.post('/api/applications/:id/notes', (req, res) => {
+    const existing = store.getApplicationById(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Application not found' });
+    const message = String((req.body && req.body.message) || '').trim();
+    if (!message) return res.status(400).json({ error: 'message is required' });
+    store.logActivity('application', existing.id, 'note', message);
+    return res.status(201).json({ activities: store.getActivities('application', existing.id) });
+  });
+
+  app.post('/api/applications/:id/outreach', aiRateLimit, async (req, res) => {
+    const existing = store.getApplicationById(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Application not found' });
+    const kind = ['cover_letter', 'outreach', 'thank_you'].includes(req.body && req.body.kind)
+      ? req.body.kind
+      : 'cover_letter';
+    const master = store.getMasterProfile();
+    const linked = existing.linkedVariantId ? store.getVariantById(existing.linkedVariantId) : null;
+    const profileData = linked ? linked.profile : master.data;
+    const result = await generateOutreach({
+      profile: profileData,
+      resumeText: master.rawText,
+      jobDescription: existing.jobDescription,
+      company: existing.company,
+      role: existing.role,
+      kind,
+    });
+    if (kind === 'cover_letter') store.updateApplication(existing.id, { coverLetter: result.content });
+    if (kind === 'outreach') store.updateApplication(existing.id, { outreachMessage: result.content });
+    store.logActivity('application', existing.id, 'outreach', `Generated ${kind.replace('_', ' ')} (${result.provider})`);
+    return res.json(result);
+  });
+
+  app.post('/api/applications/:id/interview-prep', aiRateLimit, async (req, res) => {
+    const existing = store.getApplicationById(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Application not found' });
+    const master = store.getMasterProfile();
+    const linked = existing.linkedVariantId ? store.getVariantById(existing.linkedVariantId) : null;
+    const prep = await generateInterviewPrep({
+      profile: linked ? linked.profile : master.data,
+      resumeText: master.rawText,
+      jobDescription: existing.jobDescription,
+      company: existing.company,
+      role: existing.role,
+    });
+    store.updateApplication(existing.id, { interviewPrep: prep });
+    store.logActivity('application', existing.id, 'prep', `Generated interview prep kit (${prep.provider})`);
+    return res.json(prep);
+  });
+
+  // ─── Interviews ───────────────────────────────────────
+  app.get('/api/interviews', (req, res) => {
+    const interviews = store.listInterviews({
+      applicationId: typeof req.query.applicationId === 'string' ? req.query.applicationId : undefined,
+      upcomingOnly: req.query.upcomingOnly === 'true',
+    });
+    res.json({ interviews });
+  });
+
+  app.post('/api/interviews', (req, res) => {
+    const body = req.body || {};
+    if (!body.applicationId || !body.roundName) {
+      return res.status(400).json({ error: 'applicationId and roundName are required' });
+    }
+    if (!store.getApplicationById(body.applicationId)) {
+      return res.status(404).json({ error: 'Application not found' });
+    }
+    const created = store.createInterview(body);
+    return res.status(201).json(created);
+  });
+
+  app.patch('/api/interviews/:id', (req, res) => {
+    const patch = pickAllowed(req.body, [
+      'roundName', 'roundType', 'scheduledAt', 'durationMin',
+      'interviewers', 'meetingUrl', 'prepNotes', 'feedbackNotes', 'outcome',
+    ]);
+    const updated = store.updateInterview(req.params.id, patch);
+    if (!updated) return res.status(404).json({ error: 'Interview not found' });
+    return res.json(updated);
+  });
+
+  app.delete('/api/interviews/:id', (req, res) => {
+    if (!store.deleteInterview(req.params.id)) return res.status(404).json({ error: 'Interview not found' });
+    return res.status(204).send();
+  });
+
+  app.get('/api/interviews/:id/ics', (req, res) => {
+    const iv = store.getInterviewById(req.params.id);
+    if (!iv) return res.status(404).json({ error: 'Interview not found' });
+    const appRec = store.getApplicationById(iv.applicationId);
+    const start = formatIcsDate(iv.scheduledAt);
+    const endDate = iv.scheduledAt ? new Date(Date.parse(iv.scheduledAt) + (iv.durationMin || 60) * 60_000).toISOString() : null;
+    const end = formatIcsDate(endDate);
+    if (!start || !end) return res.status(400).json({ error: 'Interview has no valid scheduledAt date' });
+    const summary = `${iv.roundName} — ${appRec ? `${appRec.role} at ${appRec.company}` : 'Interview'}`;
+    const desc = [iv.interviewers ? `Interviewers: ${iv.interviewers}` : '', iv.meetingUrl ? `Link: ${iv.meetingUrl}` : '', iv.prepNotes || ''].filter(Boolean).join('\\n');
+    const ics = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//HireOS//Job Search OS//EN',
+      'BEGIN:VEVENT',
+      `UID:${iv.id}@hireos`,
+      `DTSTAMP:${formatIcsDate(new Date().toISOString())}`,
+      `DTSTART:${start}`,
+      `DTEND:${end}`,
+      `SUMMARY:${summary.replace(/[\r\n]/g, ' ')}`,
+      `DESCRIPTION:${desc.replace(/[\r\n]/g, '\\n')}`,
+      iv.meetingUrl ? `URL:${iv.meetingUrl}` : '',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].filter(Boolean).join('\r\n');
+    res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="interview-${iv.id.slice(0, 8)}.ics"`);
+    return res.send(ics);
+  });
+
+  // ─── Contacts / Referrals ─────────────────────────────
+  app.get('/api/contacts', (req, res) => {
+    const contacts = store.listContacts({
+      applicationId: typeof req.query.applicationId === 'string' ? req.query.applicationId : undefined,
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+    });
+    res.json({ contacts });
+  });
+
+  app.post('/api/contacts', (req, res) => {
+    const body = req.body || {};
+    if (!body.name || typeof body.name !== 'string') {
+      return res.status(400).json({ error: 'name is required' });
+    }
+    return res.status(201).json(store.createContact(body));
+  });
+
+  app.patch('/api/contacts/:id', (req, res) => {
+    const patch = pickAllowed(req.body, [
+      'applicationId', 'company', 'name', 'title', 'email', 'linkedinUrl',
+      'relationship', 'referralStatus', 'lastContactedAt', 'notes',
+    ]);
+    const updated = store.updateContact(req.params.id, patch);
+    if (!updated) return res.status(404).json({ error: 'Contact not found' });
+    return res.json(updated);
+  });
+
+  app.delete('/api/contacts/:id', (req, res) => {
+    if (!store.deleteContact(req.params.id)) return res.status(404).json({ error: 'Contact not found' });
+    return res.status(204).send();
+  });
+
+  // ─── CV Studio (Multi-Variant Generation, Edit & Export) ──
+  app.get('/api/cv/variants', (req, res) => {
+    const variants = store.listVariants({
+      applicationId: typeof req.query.applicationId === 'string' && req.query.applicationId ? req.query.applicationId : undefined,
+      leadId: typeof req.query.leadId === 'string' && req.query.leadId ? req.query.leadId : undefined,
+    });
+    res.json({ variants });
+  });
+
+  app.get('/api/cv/variants/:id', (req, res) => {
+    const v = store.getVariantById(req.params.id);
+    if (!v) return res.status(404).json({ error: 'CV variant not found' });
+    res.json(v);
+  });
+
+  app.post('/api/cv/preview', (req, res) => {
+    const body = req.body || {};
+    const profile = normalizeProfile(body.profile || {});
+    const design = {
+      theme: body.theme || 'engineeringresumes',
+      pageSize: body.pageSize || 'us-letter',
+      accentColor: body.accentColor || '',
+      boldMatchedKeywords: Boolean(body.boldMatchedKeywords),
+      strategy: body.strategy || 'ats-balanced',
+    };
+    const jdKeywords = extractJdKeywords(body.jobDescription || '');
+    const html = renderCvHtml(profile, design, { boldKeywords: jdKeywords, embedded: true });
+    const atsReport = analyzeAts(profile, body.jobDescription || '');
+    const master = store.getMasterProfile();
+    const diffWarnings = computeDiffAgainstMaster(master.data, profile, body.extraSkillsText || '');
+    res.json({ html, atsReport, diffWarnings });
+  });
+
+  app.post('/api/cv/generate', aiRateLimit, async (req, res) => {
+    const body = req.body || {};
+    const master = (body.sourceProfileId && store.getProfileById(body.sourceProfileId)) || store.getMasterProfile();
+    const inputProfile = body.profile ? normalizeProfile(body.profile) : normalizeProfile(master.data);
+    if (!inputProfile.name) {
+      return res.status(400).json({ error: 'Candidate name is required — fill in your details in Master Profile or CV Studio.' });
+    }
+
+    const jobDescription = String(body.jobDescription || '');
+    const targetRole = String(body.targetRole || '');
+    const extraSkillsText = String(body.extraSkillsText || inputProfile.extra_skills_text || '');
+    const pageSize = body.pageSize === 'a4' ? 'a4' : 'us-letter';
+    const boldMatchedKeywords = Boolean(body.boldMatchedKeywords);
+    const useAi = body.useAi !== false;
+
+    let requestedVariants = Array.isArray(body.variants) && body.variants.length
+      ? body.variants
+      : [
+          { strategy: 'ats-balanced', theme: 'engineeringresumes', name: 'ATS Clean (Engineering)' },
+          { strategy: 'technical-focus', theme: 'engineeringclassic', name: 'Technical Skills-First' },
+          { strategy: 'impact-focus', theme: 'classic', name: 'Impact & Metrics (Navy)' },
+          { strategy: 'compact-1page', theme: 'sb2nov', name: 'Compact 1-Page (FAANG)' },
+        ];
+
+    requestedVariants = requestedVariants.slice(0, 9);
+
+    const createdVariants = [];
+    for (const spec of requestedVariants) {
+      const stratMeta = VARIANT_STRATEGIES.find((s) => s.id === spec.strategy) || VARIANT_STRATEGIES[0];
+      const themeId = AVAILABLE_THEMES.some((t) => t.id === spec.theme) ? spec.theme : stratMeta.theme;
+      const variantName = String(spec.name || `${stratMeta.name} (${themeId})`).trim();
+
+      const tailored = await tailorCvVariant({
+        masterProfile: inputProfile,
+        jobDescription,
+        targetRole,
+        extraSkillsText,
+        strategy: stratMeta.id,
+        useAi,
+        apiKey: String(body.apiKey || ''),
+        model: String(body.model || ''),
+        provider: String(body.provider || ''),
+      });
+
+      const atsReport = analyzeAts(tailored.profile, jobDescription, {
+        aiUsed: tailored.aiUsed,
+        aiNotes: tailored.aiNotes,
+      });
+      const diffWarnings = computeDiffAgainstMaster(inputProfile, tailored.profile, extraSkillsText);
+
+      const saved = store.createVariant({
+        applicationId: body.applicationId || null,
+        leadId: body.leadId || null,
+        sourceProfileId: master.id,
+        name: variantName,
+        strategy: stratMeta.id,
+        theme: themeId,
+        pageSize,
+        accentColor: String(spec.accentColor || body.accentColor || ''),
+        boldMatchedKeywords,
+        jobDescription,
+        targetRole,
+        extraSkillsText,
+        profile: tailored.profile,
+        atsReport,
+        diffWarnings,
+        aiUsed: tailored.aiUsed,
+        aiNotes: tailored.aiNotes,
+      });
+      createdVariants.push(saved);
+    }
+
+    createdVariants.sort((a, b) => ((b.atsReport && b.atsReport.overall_score) || 0) - ((a.atsReport && a.atsReport.overall_score) || 0));
+    return res.status(201).json({ variants: createdVariants });
+  });
+
+  app.patch('/api/cv/variants/:id', (req, res) => {
+    const existing = store.getVariantById(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'CV variant not found' });
+    const body = req.body || {};
+    const nextProfile = body.profile ? normalizeProfile(body.profile) : existing.profile;
+    const nextJd = body.jobDescription !== undefined ? String(body.jobDescription) : existing.jobDescription;
+    const nextTheme = body.theme && AVAILABLE_THEMES.some((t) => t.id === body.theme) ? body.theme : existing.theme;
+    const nextPageSize = body.pageSize === 'a4' ? 'a4' : body.pageSize === 'us-letter' ? 'us-letter' : existing.pageSize;
+
+    const sourceProfile = (existing.sourceProfileId && store.getProfileById(existing.sourceProfileId)) || store.getMasterProfile();
+    const atsReport = analyzeAts(nextProfile, nextJd, {
+      aiUsed: existing.aiUsed,
+      aiNotes: existing.aiNotes,
+    });
+    const diffWarnings = computeDiffAgainstMaster(sourceProfile.data, nextProfile, existing.extraSkillsText);
+
+    const updated = store.updateVariant(existing.id, {
+      name: body.name !== undefined ? String(body.name).trim() || existing.name : existing.name,
+      theme: nextTheme,
+      pageSize: nextPageSize,
+      accentColor: body.accentColor !== undefined ? String(body.accentColor) : existing.accentColor,
+      boldMatchedKeywords: body.boldMatchedKeywords !== undefined ? Boolean(body.boldMatchedKeywords) : existing.boldMatchedKeywords,
+      targetRole: body.targetRole !== undefined ? String(body.targetRole) : existing.targetRole,
+      jobDescription: nextJd,
+      profile: nextProfile,
+      atsReport,
+      diffWarnings,
+      applicationId: body.applicationId !== undefined ? body.applicationId || null : existing.applicationId,
+    });
+    return res.json(updated);
+  });
+
+  app.post('/api/cv/variants/:id/pick', (req, res) => {
+    const existing = store.getVariantById(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'CV variant not found' });
+    const appId = (req.body && req.body.applicationId) || existing.applicationId || null;
+    if (appId && !store.getApplicationById(appId)) {
+      return res.status(404).json({ error: 'Target application not found' });
+    }
+    const picked = store.pickVariantForApplication(existing.id, appId);
+    return res.json(picked);
+  });
+
+  app.post('/api/cv/variants/:id/duplicate', (req, res) => {
+    const existing = store.getVariantById(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'CV variant not found' });
+    const copy = store.createVariant({
+      ...existing,
+      name: `${existing.name} (Copy)`,
+      isPicked: false,
+    });
+    return res.status(201).json(copy);
+  });
+
+  app.delete('/api/cv/variants/:id', (req, res) => {
+    if (!store.deleteVariant(req.params.id)) return res.status(404).json({ error: 'CV variant not found' });
+    return res.status(204).send();
+  });
+
+  app.get('/api/cv/variants/:id/export/:format', async (req, res) => {
+    const v = store.getVariantById(req.params.id);
+    if (!v) return res.status(404).json({ error: 'CV variant not found' });
+    const format = String(req.params.format || '').toLowerCase();
+    const slug = `${safeSlug(v.profile.name)}_${v.theme}`;
+    const design = {
+      theme: v.theme,
+      pageSize: v.pageSize,
+      accentColor: v.accentColor,
+      boldMatchedKeywords: v.boldMatchedKeywords,
+      strategy: v.strategy,
+    };
+
+    try {
+      if (format === 'md' || format === 'markdown') {
+        const md = profileToMarkdown(v.profile);
+        res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="${slug}.md"`);
+        return res.send(md);
+      }
+      if (format === 'txt' || format === 'text') {
+        const txt = profileToPlainText(v.profile);
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="${slug}.txt"`);
+        return res.send(txt);
+      }
+      if (format === 'html' || format === 'pdf') {
+        const jdKeywords = extractJdKeywords(v.jobDescription || '');
+        const html = renderCvHtml(v.profile, design, {
+          boldKeywords: jdKeywords,
+          showPrintBar: format === 'pdf',
+          autoPrint: format === 'pdf' && req.query.print === '1',
+        });
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        if (format === 'html') {
+          res.setHeader('Content-Disposition', `attachment; filename="${slug}.html"`);
+        }
+        return res.send(html);
+      }
+      if (format === 'docx') {
+        const buf = await renderCvDocxBuffer(v.profile, design);
+        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+        res.setHeader('Content-Disposition', `attachment; filename="${slug}.docx"`);
+        return res.send(buf);
+      }
+      if (format === 'json') {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="${slug}.json"`);
+        return res.send(JSON.stringify(v, null, 2));
+      }
+      return res.status(400).json({ error: 'Unsupported format. Use pdf, docx, html, md, txt, or json.' });
+    } catch (err) {
+      return res.status(500).json({ error: `Export failed: ${err.message}` });
+    }
+  });
+
+  // ─── Stats, Goals, Export / Import ────────────────────
+  app.get('/api/stats', (req, res) => {
+    res.json(store.getStats());
+  });
+
+  app.put('/api/goals', (req, res) => {
+    const body = req.body || {};
+    const goals = {
+      applications: Math.max(1, Number(body.applications) || 10),
+      networking: Math.max(0, Number(body.networking) || 5),
+      prepHours: Math.max(0, Number(body.prepHours) || 5),
+    };
+    store.setMeta('weekly_goals', goals);
+    res.json({ goals });
+  });
+
+  app.get('/api/export', (req, res) => {
+    const data = store.exportAll();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="hireos-backup.json"');
+    res.send(JSON.stringify(data, null, 2));
+  });
+
+  app.post('/api/import', (req, res) => {
+    try {
+      const replace = Boolean(req.body && req.body.replace);
+      const payload = (req.body && req.body.data) || req.body;
+      const counts = store.importAll(payload, { replace });
+      return res.json({ ok: true, counts });
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.use('/api', (req, res) => {
+    res.status(404).json({ error: 'API route not found', path: req.originalUrl });
+  });
+
+  const publicDir = path.join(__dirname, 'public');
+  app.use(express.static(publicDir));
+  app.get('*', (req, res) => {
+    res.sendFile(path.join(publicDir, 'index.html'));
+  });
+
+  return { app, store };
+}
+
+if (require.main === module) {
+  const PORT = process.env.PORT || 3000;
+  const { app } = createApp();
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`HireOS v3.0.0 running on port ${PORT}`);
+    console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
+  });
+}
+
+module.exports = { createApp };

@@ -1,0 +1,975 @@
+'use strict';
+
+const state = {
+  token: localStorage.getItem('hireos_token') || '',
+  view: 'dashboard',
+  pipeMode: 'kanban',
+  themes: [],
+  strategies: [],
+  applications: [],
+  leads: [],
+  contacts: [],
+  variants: [],
+  masterProfile: null,
+  activeVariant: null,
+  previewTimer: null,
+};
+
+const APP_STATUSES = ['saved', 'applied', 'screening', 'interviewing', 'final', 'offer', 'rejected', 'withdrawn', 'ghosted'];
+const KANBAN_STATUSES = ['saved', 'applied', 'screening', 'interviewing', 'final', 'offer', 'rejected'];
+
+function $(id) { return document.getElementById(id); }
+function esc(v) {
+  return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function toast(msg, isErr = false) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.style.background = isErr ? '#991b1b' : '#0f172a';
+  el.classList.remove('hidden');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.add('hidden'), 3200);
+}
+
+async function api(path, opts = {}) {
+  const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+  if (state.token) headers['Authorization'] = `Bearer ${state.token}`;
+  const res = await fetch(path, { ...opts, headers });
+  if (res.status === 401) {
+    $('authGate').classList.remove('hidden');
+    throw new Error('Unauthorized');
+  }
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+function fmtDate(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function scoreBadge(score) {
+  if (typeof score !== 'number') return '<span class="badge">Unscored</span>';
+  const cls = score >= 75 ? 'badge-green' : score >= 50 ? 'badge-amber' : 'badge-red';
+  return `<span class="badge ${cls}">${score}%</span>`;
+}
+
+// ─── Navigation ──────────────────────────────────────────
+function switchView(view) {
+  state.view = view;
+  document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+  document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
+  if (view === 'dashboard') loadDashboard();
+  if (view === 'pipeline') loadPipeline();
+  if (view === 'leads') loadLeads();
+  if (view === 'studio') loadStudio();
+  if (view === 'contacts') loadContacts();
+  if (view === 'settings') loadSettings();
+}
+
+function switchStudioTab(tab) {
+  document.querySelectorAll('.subtab').forEach((b) => b.classList.toggle('active', b.dataset.studioTab === tab));
+  document.querySelectorAll('.studio-panel').forEach((p) => p.classList.toggle('active', p.id === `studio-${tab}`));
+}
+
+// ─── Dashboard ───────────────────────────────────────────
+async function loadDashboard() {
+  const s = await api('/api/stats');
+  $('dashboardKpis').innerHTML = [
+    ['Leads', s.totalLeads, 'Considering'],
+    ['Applications', s.totalApplications, 'Total tracked'],
+    ['CV Variants', s.totalVariants || 0, 'Editable versions'],
+    ['Avg Match', s.averageProbability !== null ? `${s.averageProbability}%` : '—', 'Across scored jobs'],
+    ['Response Rate', `${s.funnel.responseRatePct}%`, `${s.funnel.screening} reached screen+`],
+    ['Interview Rate', `${s.funnel.interviewRatePct}%`, `${s.funnel.interviewing} reached interview+`],
+  ].map(([l, v, sub]) => `<div class="kpi"><div class="kpi-label">${esc(l)}</div><div class="kpi-value">${esc(v)}</div><div class="kpi-sub">${esc(sub)}</div></div>`).join('');
+
+  const f = s.funnel;
+  const maxF = Math.max(f.applied, 1);
+  $('funnelBox').innerHTML = [
+    ['Applied', f.applied, 100],
+    ['Screening+', f.screening, Math.round((f.screening / maxF) * 100)],
+    ['Interviewing+', f.interviewing, Math.round((f.interviewing / maxF) * 100)],
+    ['Offers', f.offer, Math.round((f.offer / maxF) * 100)],
+  ].map(([lbl, n, pct]) => `
+    <div class="bar-row">
+      <div class="bar-label"><span>${lbl}</span><strong>${n} (${pct}%)</strong></div>
+      <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+    </div>`).join('');
+
+  const g = s.weeklyProgress.goals;
+  const appPct = Math.min(100, Math.round((s.weeklyProgress.appliedThisWeek / Math.max(g.applications, 1)) * 100));
+  const netPct = Math.min(100, Math.round((s.weeklyProgress.contactsThisWeek / Math.max(g.networking, 1)) * 100));
+  $('goalsBox').innerHTML = `
+    <div class="bar-row">
+      <div class="bar-label"><span>Applications this week</span><strong>${s.weeklyProgress.appliedThisWeek} / ${g.applications}</strong></div>
+      <div class="bar-track"><div class="bar-fill" style="width:${appPct}%"></div></div>
+    </div>
+    <div class="bar-row">
+      <div class="bar-label"><span>Networking touches</span><strong>${s.weeklyProgress.contactsThisWeek} / ${g.networking}</strong></div>
+      <div class="bar-track"><div class="bar-fill" style="width:${netPct}%"></div></div>
+    </div>`;
+
+  $('topOppsBox').innerHTML = s.topOpportunities.length
+    ? s.topOpportunities.map((o) => `<div class="list-row"><div><strong>${esc(o.role)}</strong><br><small class="hint">${esc(o.company)} · ${esc(o.status)}</small></div>${scoreBadge(o.probability)}</div>`).join('')
+    : '<p class="hint">Add applications to see top-ranked opportunities.</p>';
+
+  $('upcomingInterviewsBox').innerHTML = s.upcomingInterviews.length
+    ? s.upcomingInterviews.map((iv) => `<div class="list-row"><div><strong>${esc(iv.roundName)}</strong><br><small class="hint">${esc(iv.company)} — ${esc(iv.role)} · ${fmtDate(iv.scheduledAt)}</small></div><a class="btn btn-sm btn-ghost" href="/api/interviews/${iv.id}/ics${state.token ? `?token=${encodeURIComponent(state.token)}` : ''}">.ics</a></div>`).join('')
+    : '<p class="hint">No upcoming interviews scheduled.</p>';
+
+  const alertRows = [
+    ...s.dueFollowUps.map((f) => `<div class="list-row"><div><strong>Follow up: ${esc(f.company)}</strong><br><small class="hint">${esc(f.role)} · Due ${fmtDate(f.followUpDate)}</small></div><span class="badge badge-blue">Due</span></div>`),
+    ...s.staleApplications.map((a) => `<div class="list-row"><div><strong>${esc(a.company)}</strong><br><small class="hint">${esc(a.role)} · ${a.daysIdle}d idle</small></div><span class="badge badge-amber">Stale</span></div>`),
+  ];
+  $('alertsBox').innerHTML = alertRows.length ? alertRows.join('') : '<p class="hint">All caught up! No overdue follow-ups or stale applications.</p>';
+}
+
+// ─── Pipeline ────────────────────────────────────────────
+async function loadPipeline() {
+  const params = new URLSearchParams();
+  if ($('pipeSearch').value.trim()) params.set('q', $('pipeSearch').value.trim());
+  if ($('pipeStatusFilter').value) params.set('status', $('pipeStatusFilter').value);
+  if ($('pipeSort').value) params.set('sort', $('pipeSort').value);
+  const { applications } = await api(`/api/applications?${params}`);
+  state.applications = applications;
+  renderPipeline();
+}
+
+function renderPipeline() {
+  const el = $('pipelineContainer');
+  if (state.pipeMode === 'table') {
+    if (!state.applications.length) { el.innerHTML = '<div class="card empty-state">No applications yet. Click <strong>+ Add Job</strong> to start tracking.</div>'; return; }
+    el.innerHTML = `<div class="card"><table>
+      <thead><tr><th>Role</th><th>Company</th><th>Status</th><th>Match</th><th>Work Mode</th><th>Salary</th><th>Applied</th></tr></thead>
+      <tbody>${state.applications.map((a) => `
+        <tr class="clickable" data-open-app="${a.id}">
+          <td><strong>${esc(a.role)}</strong></td>
+          <td>${esc(a.company)}</td>
+          <td><span class="badge">${esc(a.status)}</span></td>
+          <td>${scoreBadge(a.probability)}</td>
+          <td>${esc(a.workMode || '—')}</td>
+          <td>${esc(a.salaryRange || '—')}</td>
+          <td>${fmtDate(a.dateApplied)}</td>
+        </tr>`).join('')}
+      </tbody></table></div>`;
+    el.querySelectorAll('[data-open-app]').forEach((r) => r.onclick = () => openAppDrawer(r.dataset.openApp));
+    return;
+  }
+
+  el.innerHTML = `<div class="kanban">${KANBAN_STATUSES.map((st) => {
+    const items = state.applications.filter((a) => a.status === st);
+    return `<div class="kanban-col">
+      <div class="kanban-col-head"><span>${st}</span><span>${items.length}</span></div>
+      ${items.map((a) => `
+        <div class="kanban-card" data-open-app="${a.id}">
+          <h4>${esc(a.role)}</h4>
+          <div class="company">${esc(a.company)}${a.workMode ? ` · ${esc(a.workMode)}` : ''}</div>
+          <div class="btn-row">${scoreBadge(a.probability)}${a.linkedVariantId ? '<span class="badge badge-green">CV linked</span>' : ''}</div>
+        </div>`).join('') || '<small class="hint">Empty</small>'}
+    </div>`;
+  }).join('')}</div>`;
+  el.querySelectorAll('[data-open-app]').forEach((c) => c.onclick = () => openAppDrawer(c.dataset.openApp));
+}
+
+async function openAppDrawer(id) {
+  const a = await api(`/api/applications/${id}`);
+  $('drawerTitle').textContent = `${a.role} — ${a.company}`;
+  const b = a.scoreBreakdown || {};
+  $('drawerBody').innerHTML = `
+    <div class="btn-row" style="margin-bottom:12px;">
+      <select id="dwStatus" style="width:auto;">${APP_STATUSES.map((s) => `<option value="${s}" ${a.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+      <button class="btn btn-sm btn-secondary" id="dwRescore">Re-score</button>
+      <button class="btn btn-sm btn-primary" id="dwTailorCv">Generate / Edit CV</button>
+      <button class="btn btn-sm btn-danger" id="dwDelete">Delete</button>
+    </div>
+    <div class="card">
+      <div class="card-head"><h3>Match Score</h3>${scoreBadge(a.probability)}</div>
+      <p class="hint">${esc(a.reasoning || 'No reasoning yet.')}</p>
+      ${a.scoreBreakdown ? `<div class="grid-2">${['skills', 'experience', 'seniority', 'domain'].map((k) => `<div class="bar-row"><div class="bar-label"><span>${k}</span><strong>${b[k] ?? '—'}%</strong></div><div class="bar-track"><div class="bar-fill" style="width:${b[k] || 0}%"></div></div></div>`).join('')}</div>` : ''}
+      ${a.matchedKeywords?.length ? `<div class="kw-chips">${a.matchedKeywords.slice(0, 12).map((k) => `<span class="kw hit">${esc(k)}</span>`).join('')}</div>` : ''}
+      ${a.missingKeywords?.length ? `<div class="kw-chips" style="margin-top:6px;">${a.missingKeywords.slice(0, 10).map((k) => `<span class="kw miss">${esc(k)}</span>`).join('')}</div>` : ''}
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>Linked CV Variants (${a.variants.length})</h3></div>
+      ${a.variants.length ? a.variants.map((v) => `<div class="list-row"><div><strong>${esc(v.name)}</strong> ${v.isPicked ? '<span class="badge badge-green">Picked</span>' : ''}<br><small class="hint">${esc(v.theme)} · ATS ${v.atsReport?.overall_score ?? '—'}%</small></div><button class="btn btn-sm btn-secondary" data-edit-v="${v.id}">Edit</button></div>`).join('') : '<p class="hint">No CV variants linked yet. Click <strong>Generate / Edit CV</strong> above.</p>'}
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>Outreach &amp; Cover Letter</h3></div>
+      <div class="btn-row" style="margin-bottom:8px;">
+        <button class="btn btn-sm btn-secondary" data-gen-out="cover_letter">Draft Cover Letter</button>
+        <button class="btn btn-sm btn-secondary" data-gen-out="outreach">Draft Referral DM</button>
+        <button class="btn btn-sm btn-secondary" data-gen-out="thank_you">Draft Thank-You</button>
+      </div>
+      <pre id="dwOutreachBox" class="draft-box">${esc(a.coverLetter || a.outreachMessage || 'Generate a tailored cover letter, outreach DM, or thank-you note.')}</pre>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>Interview Prep Kit</h3><button class="btn btn-sm btn-secondary" id="dwGenPrep">Generate Prep</button></div>
+      <div id="dwPrepBox">${a.interviewPrep ? renderPrepHtml(a.interviewPrep) : '<p class="hint">Generate role-specific technical, behavioral, and interviewer questions.</p>'}</div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3>Interview Rounds (${a.interviews.length})</h3><button class="btn btn-sm btn-ghost" id="dwAddIv">+ Add Round</button></div>
+      ${a.interviews.map((iv) => `<div class="list-row"><div><strong>${esc(iv.roundName)}</strong> (${esc(iv.roundType)})<br><small class="hint">${fmtDate(iv.scheduledAt)} · ${esc(iv.outcome)}</small></div><a class="btn btn-sm btn-ghost" href="/api/interviews/${iv.id}/ics${state.token ? `?token=${encodeURIComponent(state.token)}` : ''}">.ics</a></div>`).join('') || '<p class="hint">No rounds added yet.</p>'}
+    </div>
+
+    <div class="card">
+      <h3>Activity Timeline</h3>
+      <div class="btn-row" style="margin-bottom:8px;">
+        <input type="text" id="dwNoteInput" placeholder="Add a quick note…" style="flex:1;" />
+        <button class="btn btn-sm btn-primary" id="dwAddNote">Add</button>
+      </div>
+      ${a.activities.map((ev) => `<div class="timeline-item">${esc(ev.message)}<small>${esc(ev.kind)} · ${fmtDate(ev.createdAt)}</small></div>`).join('')}
+    </div>`;
+
+  $('drawer').classList.remove('hidden');
+
+  $('dwStatus').onchange = async (e) => {
+    await api(`/api/applications/${id}`, { method: 'PATCH', body: JSON.stringify({ status: e.target.value }) });
+    toast('Status updated');
+    loadPipeline();
+    openAppDrawer(id);
+  };
+  $('dwRescore').onclick = async () => {
+    await api(`/api/applications/${id}/score`, { method: 'POST' });
+    toast('Application re-scored');
+    loadPipeline();
+    openAppDrawer(id);
+  };
+  $('dwDelete').onclick = async () => {
+    if (!confirm('Delete this application permanently?')) return;
+    await api(`/api/applications/${id}`, { method: 'DELETE' });
+    $('drawer').classList.add('hidden');
+    toast('Application deleted');
+    loadPipeline();
+  };
+  $('dwTailorCv').onclick = () => {
+    $('drawer').classList.add('hidden');
+    switchView('studio');
+    switchStudioTab('generate');
+    $('stTargetRole').value = a.role || '';
+    $('stJd').value = a.jobDescription || '';
+    $('studioAppLink').value = a.id;
+    toast('Loaded JD into CV Studio — choose formats and click Generate!');
+  };
+  $('drawerBody').querySelectorAll('[data-edit-v]').forEach((b) => {
+    b.onclick = () => { $('drawer').classList.add('hidden'); switchView('studio'); openVariantEditor(b.dataset.editV); };
+  });
+  $('drawerBody').querySelectorAll('[data-gen-out]').forEach((b) => {
+    b.onclick = async () => {
+      const r = await api(`/api/applications/${id}/outreach`, { method: 'POST', body: JSON.stringify({ kind: b.dataset.genOut }) });
+      $('dwOutreachBox').textContent = r.content;
+      toast(`Draft ready (${r.provider})`);
+    };
+  });
+  $('dwGenPrep').onclick = async () => {
+    const prep = await api(`/api/applications/${id}/interview-prep`, { method: 'POST' });
+    $('dwPrepBox').innerHTML = renderPrepHtml(prep);
+    toast('Interview prep kit generated');
+  };
+  $('dwAddNote').onclick = async () => {
+    const msg = $('dwNoteInput').value.trim();
+    if (!msg) return;
+    await api(`/api/applications/${id}/notes`, { method: 'POST', body: JSON.stringify({ message: msg }) });
+    openAppDrawer(id);
+  };
+  $('dwAddIv').onclick = () => openModal('Schedule Interview Round', `
+    <div class="field"><label>Round Name</label><input id="ivName" placeholder="Technical Screen" /></div>
+    <div class="field"><label>Type</label><select id="ivType"><option value="recruiter">Recruiter</option><option value="technical" selected>Technical</option><option value="system_design">System Design</option><option value="behavioral">Behavioral</option><option value="final">Final</option></select></div>
+    <div class="field"><label>Date &amp; Time</label><input id="ivAt" type="datetime-local" /></div>
+    <div class="field"><label>Interviewers</label><input id="ivWho" placeholder="Alex, Priya" /></div>
+    <div class="field"><label>Meeting Link</label><input id="ivUrl" placeholder="https://meet.google.com/…" /></div>
+    <button class="btn btn-primary" id="btnSaveIv">Save Round</button>
+  `, () => {
+    $('btnSaveIv').onclick = async () => {
+      const roundName = $('ivName').value.trim();
+      if (!roundName) return;
+      await api('/api/interviews', {
+        method: 'POST',
+        body: JSON.stringify({
+          applicationId: id,
+          roundName,
+          roundType: $('ivType').value,
+          scheduledAt: $('ivAt').value ? new Date($('ivAt').value).toISOString() : null,
+          interviewers: $('ivWho').value.trim(),
+          meetingUrl: $('ivUrl').value.trim(),
+        }),
+      });
+      closeModal();
+      openAppDrawer(id);
+      toast('Interview scheduled');
+    };
+  });
+}
+
+function renderPrepHtml(p) {
+  return `
+    <strong>Technical Questions</strong><ul>${(p.technicalQuestions || []).map((q) => `<li>${esc(q)}</li>`).join('')}</ul>
+    <strong>Behavioral (STAR)</strong><ul>${(p.behavioralQuestions || []).map((q) => `<li>${esc(q)}</li>`).join('')}</ul>
+    <strong>Questions to Ask</strong><ul>${(p.questionsToAsk || []).map((q) => `<li>${esc(q)}</li>`).join('')}</ul>`;
+}
+
+// ─── Leads ───────────────────────────────────────────────
+async function loadLeads() {
+  const q = $('leadSearch').value.trim();
+  const { leads } = await api(`/api/leads${q ? `?q=${encodeURIComponent(q)}` : ''}`);
+  state.leads = leads;
+  const el = $('leadsList');
+  if (!leads.length) { el.innerHTML = '<p class="empty-state">No leads saved yet. Add a lead or import a job URL.</p>'; return; }
+  el.innerHTML = `<table>
+    <thead><tr><th>Role</th><th>Company</th><th>Source</th><th>Mode / Comp</th><th>Status</th><th>Red Flags</th><th>Actions</th></tr></thead>
+    <tbody>${leads.map((l) => `<tr>
+      <td><strong>${esc(l.role)}</strong></td>
+      <td>${esc(l.company)}</td>
+      <td>${esc(l.source || '—')}</td>
+      <td>${esc([l.workMode, l.salaryRange].filter(Boolean).join(' · ') || '—')}</td>
+      <td><span class="badge">${esc(l.status)}</span></td>
+      <td>${l.jdAnalysis?.redFlags?.length ? `<span class="badge badge-amber">${l.jdAnalysis.redFlags.length} note(s)</span>` : '—'}</td>
+      <td class="btn-row">
+        ${l.status !== 'applied' ? `<button class="btn btn-sm btn-primary" data-apply-lead="${l.id}">Apply</button>` : ''}
+        <button class="btn btn-sm btn-secondary" data-cv-lead="${l.id}">CV Studio</button>
+        <button class="btn btn-sm btn-danger" data-del-lead="${l.id}">×</button>
+      </td>
+    </tr>`).join('')}</tbody></table>`;
+
+  el.querySelectorAll('[data-apply-lead]').forEach((b) => b.onclick = async () => {
+    try {
+      await api(`/api/leads/${b.dataset.applyLead}/apply`, { method: 'POST' });
+      toast('Converted lead to application & scored!');
+      loadLeads();
+    } catch (e) { toast(e.message, true); }
+  });
+  el.querySelectorAll('[data-cv-lead]').forEach((b) => b.onclick = () => {
+    const l = state.leads.find((x) => x.id === b.dataset.cvLead);
+    if (!l) return;
+    switchView('studio'); switchStudioTab('generate');
+    $('stTargetRole').value = l.role; $('stJd').value = l.jobDescription || '';
+    toast('Loaded lead JD into CV Studio');
+  });
+  el.querySelectorAll('[data-del-lead]').forEach((b) => b.onclick = async () => {
+    await api(`/api/leads/${b.dataset.delLead}`, { method: 'DELETE' });
+    loadLeads();
+  });
+}
+
+// ─── Contacts ────────────────────────────────────────────
+async function loadContacts() {
+  const q = $('contactSearch').value.trim();
+  const { contacts } = await api(`/api/contacts${q ? `?q=${encodeURIComponent(q)}` : ''}`);
+  state.contacts = contacts;
+  $('contactsList').innerHTML = contacts.length
+    ? `<table><thead><tr><th>Name</th><th>Company</th><th>Title</th><th>Type</th><th>Referral</th><th>Email</th><th></th></tr></thead>
+      <tbody>${contacts.map((c) => `<tr>
+        <td><strong>${esc(c.name)}</strong></td><td>${esc(c.company || '—')}</td><td>${esc(c.title || '—')}</td>
+        <td><span class="badge">${esc(c.relationship)}</span></td><td>${esc(c.referralStatus)}</td>
+        <td>${esc(c.email || '—')}</td>
+        <td><button class="btn btn-sm btn-danger" data-del-c="${c.id}">×</button></td>
+      </tr>`).join('')}</tbody></table>`
+    : '<p class="empty-state">No contacts yet. Track recruiters, hiring managers, and referral contacts here.</p>';
+  $('contactsList').querySelectorAll('[data-del-c]').forEach((b) => b.onclick = async () => {
+    await api(`/api/contacts/${b.dataset.delC}`, { method: 'DELETE' }); loadContacts();
+  });
+}
+
+// ─── CV Studio ───────────────────────────────────────────
+function skillsArrayToText(arr) {
+  return (arr || []).map((g) => `${g.label}: ${g.details}`).join('\n');
+}
+function textToSkillsArray(text) {
+  return String(text || '').split('\n').map((l) => l.trim()).filter(Boolean).map((line) => {
+    const idx = line.indexOf(':');
+    return idx === -1 ? { label: 'Skills', details: line } : { label: line.slice(0, idx).trim(), details: line.slice(idx + 1).trim() };
+  }).filter((g) => g.details);
+}
+
+function renderRepeatItem(container, type, item = {}) {
+  const div = document.createElement('div');
+  div.className = 'repeat-item';
+  if (type === 'exp') {
+    div.innerHTML = `<div class="repeat-head"><span>Role</span><button type="button" class="link-btn rm-item">Remove</button></div>
+      <div class="grid-2">
+        <input class="f-company" placeholder="Company" value="${esc(item.company || '')}" />
+        <input class="f-position" placeholder="Title" value="${esc(item.position || '')}" />
+        <input class="f-location" placeholder="Location" value="${esc(item.location || '')}" />
+        <div class="btn-row"><input class="f-start" placeholder="Start (2022-01)" value="${esc(item.start_date || '')}" /><input class="f-end" placeholder="End (present)" value="${esc(item.end_date || 'present')}" /></div>
+      </div>
+      <textarea class="f-bullets" rows="3" style="margin-top:6px;" placeholder="One achievement bullet per line…">${esc((item.highlights || []).join('\n'))}</textarea>`;
+  } else if (type === 'proj') {
+    div.innerHTML = `<div class="repeat-head"><span>Project</span><button type="button" class="link-btn rm-item">Remove</button></div>
+      <div class="grid-2">
+        <input class="f-name" placeholder="Project Name" value="${esc(item.name || '')}" />
+        <input class="f-url" placeholder="URL (optional)" value="${esc(item.url || '')}" />
+      </div>
+      <textarea class="f-bullets" rows="2" style="margin-top:6px;" placeholder="One bullet per line…">${esc((item.highlights || []).join('\n'))}</textarea>`;
+  } else {
+    div.innerHTML = `<div class="repeat-head"><span>Education</span><button type="button" class="link-btn rm-item">Remove</button></div>
+      <div class="grid-2">
+        <input class="f-inst" placeholder="Institution" value="${esc(item.institution || '')}" />
+        <input class="f-deg" placeholder="Degree (e.g., B.S.)" value="${esc(item.degree || '')}" />
+        <input class="f-area" placeholder="Field of Study" value="${esc(item.area || '')}" />
+        <input class="f-date" placeholder="Year / Range" value="${esc(item.date || item.end_date || '')}" />
+      </div>`;
+  }
+  div.querySelector('.rm-item').onclick = () => div.remove();
+  container.appendChild(div);
+}
+
+function populateMasterForm(data = {}) {
+  $('mpName').value = data.name || '';
+  $('mpHeadline').value = data.headline || '';
+  $('mpEmail').value = data.email || '';
+  $('mpPhone').value = data.phone || '';
+  $('mpLocation').value = data.location || '';
+  $('mpWebsite').value = data.website || '';
+  const li = (data.social_links || []).find((s) => s.network === 'LinkedIn');
+  const gh = (data.social_links || []).find((s) => s.network === 'GitHub');
+  $('mpLinkedIn').value = li ? li.username : '';
+  $('mpGitHub').value = gh ? gh.username : '';
+  $('mpSummary').value = data.summary || '';
+  $('mpSkills').value = skillsArrayToText(data.skills);
+  $('mpCerts').value = (data.certifications || []).join('\n');
+
+  $('mpExpList').innerHTML = '';
+  (data.experience || []).forEach((e) => renderRepeatItem($('mpExpList'), 'exp', e));
+  $('mpProjList').innerHTML = '';
+  (data.projects || []).forEach((p) => renderRepeatItem($('mpProjList'), 'proj', p));
+  $('mpEduList').innerHTML = '';
+  (data.education || []).forEach((e) => renderRepeatItem($('mpEduList'), 'edu', e));
+}
+
+function collectMasterForm() {
+  const socials = [];
+  if ($('mpLinkedIn').value.trim()) socials.push({ network: 'LinkedIn', username: $('mpLinkedIn').value.trim() });
+  if ($('mpGitHub').value.trim()) socials.push({ network: 'GitHub', username: $('mpGitHub').value.trim() });
+  return {
+    name: $('mpName').value.trim(),
+    headline: $('mpHeadline').value.trim(),
+    email: $('mpEmail').value.trim(),
+    phone: $('mpPhone').value.trim(),
+    location: $('mpLocation').value.trim(),
+    website: $('mpWebsite').value.trim(),
+    social_links: socials,
+    summary: $('mpSummary').value.trim(),
+    skills: textToSkillsArray($('mpSkills').value),
+    experience: [...$('mpExpList').querySelectorAll('.repeat-item')].map((el) => ({
+      company: el.querySelector('.f-company').value.trim(),
+      position: el.querySelector('.f-position').value.trim(),
+      location: el.querySelector('.f-location').value.trim(),
+      start_date: el.querySelector('.f-start').value.trim(),
+      end_date: el.querySelector('.f-end').value.trim(),
+      highlights: el.querySelector('.f-bullets').value.split('\n').map((l) => l.trim()).filter(Boolean),
+    })).filter((e) => e.company || e.position),
+    projects: [...$('mpProjList').querySelectorAll('.repeat-item')].map((el) => ({
+      name: el.querySelector('.f-name').value.trim(),
+      url: el.querySelector('.f-url').value.trim(),
+      highlights: el.querySelector('.f-bullets').value.split('\n').map((l) => l.trim()).filter(Boolean),
+    })).filter((p) => p.name),
+    education: [...$('mpEduList').querySelectorAll('.repeat-item')].map((el) => ({
+      institution: el.querySelector('.f-inst').value.trim(),
+      degree: el.querySelector('.f-deg').value.trim(),
+      area: el.querySelector('.f-area').value.trim(),
+      date: el.querySelector('.f-date').value.trim(),
+    })).filter((e) => e.institution || e.area),
+    certifications: $('mpCerts').value.split('\n').map((l) => l.trim()).filter(Boolean),
+  };
+}
+
+async function loadStudio() {
+  const [master, themesRes, appsRes, varsRes] = await Promise.all([
+    api('/api/profile/master'),
+    api('/api/themes'),
+    api('/api/applications'),
+    api('/api/cv/variants'),
+  ]);
+  state.masterProfile = master;
+  state.themes = themesRes.themes;
+  state.strategies = themesRes.strategies;
+  state.applications = appsRes.applications;
+  state.variants = varsRes.variants;
+
+  populateMasterForm(master.data || {});
+  $('variantCountBadge').textContent = state.variants.length;
+
+  const appOpts = `<option value="">None (standalone)</option>${state.applications.map((a) => `<option value="${a.id}">${esc(a.company)} — ${esc(a.role)}</option>`).join('')}`;
+  $('studioAppLink').innerHTML = appOpts;
+  $('edAppLink').innerHTML = appOpts;
+
+  $('edTheme').innerHTML = state.themes.map((t) => `<option value="${t.id}">${esc(t.name)} — ${esc(t.badge)}</option>`).join('');
+
+  if (!$('strategyCheckboxes').dataset.init) {
+    $('strategyCheckboxes').dataset.init = '1';
+    $('strategyCheckboxes').innerHTML = state.strategies.map((s, i) => `
+      <label class="strategy-item">
+        <input type="checkbox" class="strat-check" value="${s.id}" data-theme="${s.theme}" data-name="${esc(s.name)}" ${i < 4 ? 'checked' : ''} />
+        <div><strong>${esc(s.name)}</strong><small>${esc(s.description)} (Theme: <code>${s.theme}</code>)</small></div>
+      </label>`).join('');
+  }
+  renderVariantsGrid();
+}
+
+function renderVariantsGrid() {
+  const el = $('variantsGrid');
+  $('variantCountBadge').textContent = state.variants.length;
+  if (!state.variants.length) {
+    el.innerHTML = '<p class="empty-state">No CV variants generated yet. Fill in your details + JD and click <strong>Generate CV Variants</strong>.</p>';
+    return;
+  }
+  const tokQ = state.token ? `?token=${encodeURIComponent(state.token)}` : '';
+  el.innerHTML = state.variants.map((v) => {
+    const score = v.atsReport?.overall_score ?? '—';
+    const kwPct = v.atsReport?.keyword_match_pct ?? '—';
+    return `<div class="variant-card ${v.isPicked ? 'picked' : ''}">
+      <div class="variant-head">
+        <div>
+          <strong>${esc(v.name)}</strong> ${v.isPicked ? '<span class="badge badge-green">Picked</span>' : ''}<br>
+          <small class="hint">Theme: <code>${esc(v.theme)}</code> · ~${v.atsReport?.estimated_pages ?? 1}p</small>
+        </div>
+        <div class="variant-score">${score}%</div>
+      </div>
+      <div class="hint">Keywords matched: <strong>${kwPct}%</strong> (${v.atsReport?.matched_keywords?.length || 0}/${v.atsReport?.jd_keywords?.length || 0}) · ${v.aiUsed ? 'AI-tailored' : 'Deterministic ATS'}</div>
+      ${v.diffWarnings?.length ? `<div class="warning-box" style="margin:0;">${v.diffWarnings.length} verification warning(s) — inspect in Editor</div>` : ''}
+      <div class="btn-row">
+        <button class="btn btn-sm btn-primary" data-edit-var="${v.id}">Edit &amp; Preview</button>
+        <button class="btn btn-sm btn-secondary" data-pick-var="${v.id}">${v.isPicked ? 'Winner' : 'Pick'}</button>
+        <button class="btn btn-sm btn-ghost" data-dup-var="${v.id}">Copy</button>
+        <a class="btn btn-sm btn-ghost" href="/api/cv/variants/${v.id}/export/pdf${tokQ}" target="_blank">PDF</a>
+        <a class="btn btn-sm btn-ghost" href="/api/cv/variants/${v.id}/export/docx${tokQ}">DOCX</a>
+        <button class="btn btn-sm btn-danger" data-del-var="${v.id}">×</button>
+      </div>
+    </div>`;
+  }).join('');
+
+  el.querySelectorAll('[data-edit-var]').forEach((b) => b.onclick = () => openVariantEditor(b.dataset.editVar));
+  el.querySelectorAll('[data-pick-var]').forEach((b) => b.onclick = async () => {
+    await api(`/api/cv/variants/${b.dataset.pickVar}/pick`, { method: 'POST', body: JSON.stringify({}) });
+    toast('Marked as winning CV variant!');
+    loadStudio();
+  });
+  el.querySelectorAll('[data-dup-var]').forEach((b) => b.onclick = async () => {
+    await api(`/api/cv/variants/${b.dataset.dupVar}/duplicate`, { method: 'POST' });
+    toast('Duplicated variant');
+    loadStudio();
+  });
+  el.querySelectorAll('[data-del-var]').forEach((b) => b.onclick = async () => {
+    await api(`/api/cv/variants/${b.dataset.delVar}`, { method: 'DELETE' });
+    if (state.activeVariant?.id === b.dataset.delVar) state.activeVariant = null;
+    loadStudio();
+  });
+}
+
+async function openVariantEditor(id) {
+  const v = await api(`/api/cv/variants/${id}`);
+  state.activeVariant = v;
+  switchStudioTab('editor');
+  $('editorEmpty').classList.add('hidden');
+  $('editorWorkspace').classList.remove('hidden');
+
+  $('edTitle').textContent = v.name;
+  $('edName').value = v.name;
+  $('edTheme').value = v.theme;
+  $('edColor').value = v.accentColor || '';
+  $('edPageSize').value = v.pageSize || 'us-letter';
+  $('edBoldKw').checked = Boolean(v.boldMatchedKeywords);
+  $('edSectionOrder').value = (v.profile.section_order || ['summary', 'experience', 'skills', 'projects', 'education', 'certifications']).join(', ');
+  $('edPName').value = v.profile.name || '';
+  $('edPHeadline').value = v.profile.headline || '';
+  $('edPSummary').value = v.profile.summary || '';
+  $('edPSkills').value = skillsArrayToText(v.profile.skills);
+  $('edPCerts').value = (v.profile.certifications || []).join('\n');
+  $('edAppLink').value = v.applicationId || '';
+
+  $('edExpEditor').innerHTML = (v.profile.experience || []).map((e, i) => `
+    <div class="repeat-item" data-ed-exp="${i}">
+      <strong>${esc(e.position)} — ${esc(e.company)}</strong>
+      <textarea rows="3" class="ed-exp-bullets" style="margin-top:4px;">${esc((e.highlights || []).join('\n'))}</textarea>
+    </div>`).join('') || '<p class="hint">No experience entries.</p>';
+
+  $('edProjEditor').innerHTML = (v.profile.projects || []).map((p, i) => `
+    <div class="repeat-item" data-ed-proj="${i}">
+      <strong>${esc(p.name)}</strong>
+      <textarea rows="2" class="ed-proj-bullets" style="margin-top:4px;">${esc((p.highlights || []).join('\n'))}</textarea>
+    </div>`).join('') || '<p class="hint">No project entries.</p>';
+
+  renderEditorMeta(v.atsReport, v.diffWarnings);
+  scheduleLivePreview();
+}
+
+function collectEditorProfile() {
+  const base = JSON.parse(JSON.stringify(state.activeVariant.profile || {}));
+  base.name = $('edPName').value.trim();
+  base.headline = $('edPHeadline').value.trim();
+  base.summary = $('edPSummary').value.trim();
+  base.skills = textToSkillsArray($('edPSkills').value);
+  base.certifications = $('edPCerts').value.split('\n').map((l) => l.trim()).filter(Boolean);
+  base.section_order = $('edSectionOrder').value.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  $('edExpEditor').querySelectorAll('[data-ed-exp]').forEach((el) => {
+    const idx = Number(el.dataset.edExp);
+    if (base.experience[idx]) {
+      base.experience[idx].highlights = el.querySelector('.ed-exp-bullets').value.split('\n').map((l) => l.trim()).filter(Boolean);
+    }
+  });
+  $('edProjEditor').querySelectorAll('[data-ed-proj]').forEach((el) => {
+    const idx = Number(el.dataset.edProj);
+    if (base.projects[idx]) {
+      base.projects[idx].highlights = el.querySelector('.ed-proj-bullets').value.split('\n').map((l) => l.trim()).filter(Boolean);
+    }
+  });
+  return base;
+}
+
+function renderEditorMeta(report, warnings) {
+  if (report) {
+    $('edAtsSummary').innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong>ATS Score: ${report.overall_score}% (Keywords: ${report.keyword_match_pct}%)</strong>
+        <span class="hint" style="margin:0;">~${report.estimated_pages || 1} page(s)</span>
+      </div>
+      <div class="kw-chips">
+        ${(report.matched_keywords || []).slice(0, 12).map((k) => `<span class="kw hit">${esc(k)}</span>`).join('')}
+        ${(report.missing_keywords || []).slice(0, 8).map((k) => `<span class="kw miss">${esc(k)}</span>`).join('')}
+      </div>`;
+  }
+  if (warnings && warnings.length) {
+    $('edWarnings').classList.remove('hidden');
+    $('edWarnings').innerHTML = `<strong>Verify before sending:</strong> ${warnings.map((w) => esc(w.message)).join(' · ')}`;
+  } else {
+    $('edWarnings').classList.add('hidden');
+  }
+}
+
+function scheduleLivePreview() {
+  if (!state.activeVariant) return;
+  clearTimeout(state.previewTimer);
+  state.previewTimer = setTimeout(async () => {
+    try {
+      const res = await api('/api/cv/preview', {
+        method: 'POST',
+        body: JSON.stringify({
+          profile: collectEditorProfile(),
+          theme: $('edTheme').value,
+          pageSize: $('edPageSize').value,
+          accentColor: $('edColor').value.trim(),
+          boldMatchedKeywords: $('edBoldKw').checked,
+          jobDescription: state.activeVariant.jobDescription,
+          extraSkillsText: state.activeVariant.extraSkillsText,
+          strategy: state.activeVariant.strategy,
+        }),
+      });
+      $('cvPreviewFrame').srcdoc = res.html;
+      renderEditorMeta(res.atsReport, res.diffWarnings);
+    } catch { /* ignore transient preview errors */ }
+  }, 280);
+}
+
+// ─── Settings ────────────────────────────────────────────
+async function loadSettings() {
+  const info = await api('/api/info');
+  $('settingsStatus').innerHTML = `
+    <div class="list-row"><span>Version</span><strong>${esc(info.app)} v${esc(info.version)}</strong></div>
+    <div class="list-row"><span>Auth Token Protection</span><strong>${info.authRequired ? 'Enabled' : 'Disabled (open local mode)'}</strong></div>
+    <div class="list-row"><span>Active AI Provider</span><strong>${esc(info.ai.activeProvider)}</strong></div>
+    ${Object.entries(info.ai.providers).map(([k, v]) => `<div class="list-row"><span>${esc(k)} (${esc(v.model)})</span><span class="badge ${v.configured ? 'badge-green' : ''}">${v.configured ? 'Configured' : 'Not set'}</span></div>`).join('')}`;
+}
+
+// ─── Modal helper ────────────────────────────────────────
+function openModal(title, html, bind) {
+  $('modalTitle').textContent = title;
+  $('modalBody').innerHTML = html;
+  $('modalBackdrop').classList.remove('hidden');
+  if (bind) bind();
+}
+function closeModal() { $('modalBackdrop').classList.add('hidden'); }
+
+function openAddJobModal(isLead = false) {
+  openModal(isLead ? 'Add Job Lead' : 'Add Application', `
+    <div class="grid-2">
+      <div class="field"><label>Company *</label><input id="mCompany" /></div>
+      <div class="field"><label>Role *</label><input id="mRole" /></div>
+      <div class="field"><label>Source</label><input id="mSource" placeholder="LinkedIn, Referral, Direct…" /></div>
+      <div class="field"><label>Location / Mode</label><input id="mLocation" placeholder="Remote / NYC" /></div>
+    </div>
+    <div class="field"><label>Job URL</label><input id="mUrl" type="url" placeholder="https://…" /></div>
+    <div class="field"><label>Job Description</label><textarea id="mJd" rows="5" placeholder="Paste JD for automatic AI scoring &amp; red-flag checks…"></textarea></div>
+    <button class="btn btn-primary" id="mSaveJob">${isLead ? 'Save Lead' : 'Add & Score Application'}</button>
+  `, () => {
+    $('mSaveJob').onclick = async () => {
+      const payload = {
+        company: $('mCompany').value.trim(),
+        role: $('mRole').value.trim(),
+        source: $('mSource').value.trim(),
+        location: $('mLocation').value.trim(),
+        url: $('mUrl').value.trim(),
+        jobDescription: $('mJd').value.trim(),
+      };
+      if (!payload.company || !payload.role) { toast('Company and role are required', true); return; }
+      try {
+        await api(isLead ? '/api/leads' : '/api/applications', { method: 'POST', body: JSON.stringify(payload) });
+        closeModal();
+        toast(isLead ? 'Lead saved!' : 'Application added & scored!');
+        isLead ? loadLeads() : loadPipeline();
+      } catch (e) { toast(e.message, true); }
+    };
+  });
+}
+
+// ─── Wire up events ──────────────────────────────────────
+document.addEventListener('DOMContentLoaded', async () => {
+  document.querySelectorAll('.nav-btn').forEach((b) => b.onclick = () => switchView(b.dataset.view));
+  document.querySelectorAll('.subtab').forEach((b) => b.onclick = () => switchStudioTab(b.dataset.studioTab));
+  document.querySelectorAll('.seg-btn').forEach((b) => b.onclick = () => {
+    document.querySelectorAll('.seg-btn').forEach((x) => x.classList.remove('active'));
+    b.classList.add('active');
+    state.pipeMode = b.dataset.pipeMode;
+    renderPipeline();
+  });
+
+  $('btnUnlock').onclick = async () => {
+    state.token = $('authTokenInput').value.trim();
+    localStorage.setItem('hireos_token', state.token);
+    $('authGate').classList.add('hidden');
+    boot();
+  };
+  $('btnCloseDrawer').onclick = () => $('drawer').classList.add('hidden');
+  $('btnCloseModal').onclick = closeModal;
+  $('btnQuickAddApp').onclick = () => openAddJobModal(false);
+  $('btnNewLead').onclick = () => openAddJobModal(true);
+
+  $('btnEditGoals').onclick = () => openModal('Weekly Goals', `
+    <div class="field"><label>Weekly Applications Target</label><input id="gApps" type="number" value="10" min="1" /></div>
+    <div class="field"><label>Weekly Networking Touches</label><input id="gNet" type="number" value="5" min="0" /></div>
+    <button class="btn btn-primary" id="btnSaveGoals">Save Goals</button>
+  `, () => {
+    $('btnSaveGoals').onclick = async () => {
+      await api('/api/goals', { method: 'PUT', body: JSON.stringify({ applications: Number($('gApps').value), networking: Number($('gNet').value) }) });
+      closeModal(); loadDashboard(); toast('Goals updated');
+    };
+  });
+
+  $('pipeSearch').oninput = () => loadPipeline();
+  $('pipeStatusFilter').onchange = () => loadPipeline();
+  $('pipeSort').onchange = () => loadPipeline();
+  $('leadSearch').oninput = () => loadLeads();
+  $('contactSearch').oninput = () => loadContacts();
+
+  $('btnImportUrl').onclick = () => openModal('Import Job from URL', `
+    <div class="field"><label>Public Job Posting URL</label><input id="impUrl" type="url" placeholder="https://boards.greenhouse.io/…" /></div>
+    <button class="btn btn-primary" id="btnRunImportUrl">Fetch &amp; Extract</button>
+  `, () => {
+    $('btnRunImportUrl').onclick = async () => {
+      try {
+        const res = await api('/api/jd/import-url', { method: 'POST', body: JSON.stringify({ url: $('impUrl').value.trim() }) });
+        closeModal();
+        switchView('studio'); switchStudioTab('generate');
+        $('stTargetRole').value = res.title || '';
+        $('stJd').value = res.jobDescription || '';
+        toast('Imported job posting into CV Studio!');
+      } catch (e) { toast(e.message, true); }
+    };
+  });
+
+  $('btnNewContact').onclick = () => openModal('Add Contact / Referral', `
+    <div class="grid-2">
+      <div class="field"><label>Name *</label><input id="cName" /></div>
+      <div class="field"><label>Company</label><input id="cCompany" /></div>
+      <div class="field"><label>Title</label><input id="cTitle" placeholder="Senior Recruiter" /></div>
+      <div class="field"><label>Relationship</label><select id="cRel"><option value="recruiter">Recruiter</option><option value="hiring_manager">Hiring Manager</option><option value="referral">Referral</option><option value="peer">Peer</option></select></div>
+    </div>
+    <div class="field"><label>Email</label><input id="cEmail" type="email" /></div>
+    <div class="field"><label>LinkedIn URL</label><input id="cLi" /></div>
+    <button class="btn btn-primary" id="btnSaveContact">Save Contact</button>
+  `, () => {
+    $('btnSaveContact').onclick = async () => {
+      const name = $('cName').value.trim();
+      if (!name) return;
+      await api('/api/contacts', {
+        method: 'POST',
+        body: JSON.stringify({
+          name, company: $('cCompany').value.trim(), title: $('cTitle').value.trim(),
+          relationship: $('cRel').value, email: $('cEmail').value.trim(), linkedinUrl: $('cLi').value.trim(),
+        }),
+      });
+      closeModal(); loadContacts(); toast('Contact saved');
+    };
+  });
+
+  // Studio controls
+  $('btnAddExp').onclick = () => renderRepeatItem($('mpExpList'), 'exp');
+  $('btnAddProj').onclick = () => renderRepeatItem($('mpProjList'), 'proj');
+  $('btnAddEdu').onclick = () => renderRepeatItem($('mpEduList'), 'edu');
+
+  $('btnSaveMaster').onclick = async () => {
+    const data = collectMasterForm();
+    if (!data.name) { toast('Please enter your full name first.', true); return; }
+    await api('/api/profile/master', { method: 'PUT', body: JSON.stringify({ data }) });
+    toast('Master profile saved to SQLite!');
+  };
+
+  $('btnLoadSample').onclick = () => {
+    populateMasterForm({
+      name: 'Alex Rivera',
+      headline: 'Senior Site Reliability Engineer',
+      location: 'Austin, TX',
+      email: 'alex.rivera@example.com',
+      phone: '+1 512 555 0199',
+      website: 'https://alexrivera.dev',
+      social_links: [{ network: 'LinkedIn', username: 'alexrivera' }, { network: 'GitHub', username: 'alexrivera' }],
+      summary: 'Site Reliability Engineer with 6+ years running high-availability Kubernetes platforms on AWS, automating incident response, and reducing MTTR across global services.',
+      skills: [
+        { label: 'Cloud & Containers', details: 'AWS, Kubernetes, Docker, Terraform, Helm' },
+        { label: 'Observability & SRE', details: 'Prometheus, Grafana, OpenTelemetry, Incident Management, SLOs' },
+        { label: 'Languages & CI/CD', details: 'Python, Go, Bash, GitHub Actions, Argo CD' },
+      ],
+      experience: [{
+        company: 'CloudScale Systems',
+        position: 'Senior SRE',
+        location: 'Remote',
+        start_date: '2022-03',
+        end_date: 'present',
+        highlights: [
+          'Reduced incident MTTR by 42% by deploying Prometheus, Grafana, and automated Slack runbooks across 45 microservices.',
+          'Migrated 120+ workloads to AWS EKS with Terraform and GitHub Actions, cutting cloud spend by $180k/year.',
+          'Led quarterly chaos engineering and disaster recovery drills achieving 99.98% uptime SLA.',
+        ],
+      }],
+      projects: [{
+        name: 'kube-preflight',
+        url: 'https://github.com/example/kube-preflight',
+        highlights: ['Built a Kubernetes preflight validator with Kyverno policies, Helm charts, and k6 chaos tests.'],
+      }],
+      education: [{ institution: 'University of Texas at Austin', degree: 'B.S.', area: 'Computer Science', date: '2019' }],
+      certifications: ['AWS Certified Solutions Architect', 'CKA — Certified Kubernetes Administrator'],
+    });
+    $('stTargetRole').value = 'Staff Platform / Site Reliability Engineer';
+    $('stJd').value = 'We are seeking a Senior Site Reliability Engineer to own Kubernetes, AWS, Terraform, CI/CD, observability (Prometheus, Grafana), incident response, and resiliency testing. Strong Python or Go skills required. Remote, $160k - $195k.';
+    toast('Loaded sample profile & JD!');
+  };
+
+  $('btnScanJd').onclick = async () => {
+    const res = await api('/api/jd/analyze', { method: 'POST', body: JSON.stringify({ jobDescription: $('stJd').value }) });
+    const box = $('jdInsightsBox');
+    box.classList.remove('hidden');
+    box.innerHTML = `
+      <div><strong>Seniority:</strong> ${esc(res.seniority)} · <strong>Mode:</strong> ${esc(res.workMode || 'unspecified')} · <strong>Salary clue:</strong> ${esc(res.salaryClue || 'none')}</div>
+      <div class="kw-chips">${res.keywords.map((k) => `<span class="kw">${esc(k)}</span>`).join('')}</div>
+      ${res.redFlags.length ? `<div style="margin-top:6px;"><strong>Notes:</strong> ${res.redFlags.map((f) => esc(f)).join(' · ')}</div>` : ''}`;
+  };
+
+  $('btnGenerateVariants').onclick = async () => {
+    const data = collectMasterForm();
+    if (!data.name) { toast('Add your Full Name in Master Profile first!', true); return; }
+    const checked = [...document.querySelectorAll('.strat-check:checked')].map((c) => ({
+      strategy: c.value, theme: c.dataset.theme, name: c.dataset.name,
+    }));
+    if (!checked.length) { toast('Select at least one CV format to generate.', true); return; }
+
+    const btn = $('btnGenerateVariants');
+    btn.disabled = true; btn.textContent = 'Generating…';
+    try {
+      await api('/api/profile/master', { method: 'PUT', body: JSON.stringify({ data }) });
+      const res = await api('/api/cv/generate', {
+        method: 'POST',
+        body: JSON.stringify({
+          profile: data,
+          jobDescription: $('stJd').value,
+          targetRole: $('stTargetRole').value.trim(),
+          extraSkillsText: $('stExtraSkills').value.trim(),
+          pageSize: $('stPageSize').value,
+          boldMatchedKeywords: $('stBoldKw').checked,
+          useAi: $('stUseAi').checked,
+          applicationId: $('studioAppLink').value || null,
+          variants: checked,
+        }),
+      });
+      await loadStudio();
+      switchStudioTab('variants');
+      toast(`Generated ${res.variants.length} editable CV variants!`);
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; btn.textContent = 'Generate CV Variants'; }
+  };
+
+  // Live preview inputs in editor
+  ['edName', 'edTheme', 'edColor', 'edPageSize', 'edBoldKw', 'edSectionOrder', 'edPName', 'edPHeadline', 'edPSummary', 'edPSkills', 'edPCerts']
+    .forEach((id) => { $(id).addEventListener('input', scheduleLivePreview); $(id).addEventListener('change', scheduleLivePreview); });
+  $('edExpEditor').addEventListener('input', scheduleLivePreview);
+  $('edProjEditor').addEventListener('input', scheduleLivePreview);
+
+  $('btnEdSave').onclick = async () => {
+    if (!state.activeVariant) return;
+    const updated = await api(`/api/cv/variants/${state.activeVariant.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        name: $('edName').value.trim(),
+        theme: $('edTheme').value,
+        accentColor: $('edColor').value.trim(),
+        pageSize: $('edPageSize').value,
+        boldMatchedKeywords: $('edBoldKw').checked,
+        applicationId: $('edAppLink').value || null,
+        profile: collectEditorProfile(),
+      }),
+    });
+    state.activeVariant = updated;
+    $('edTitle').textContent = updated.name;
+    renderEditorMeta(updated.atsReport, updated.diffWarnings);
+    await loadStudio();
+    toast('Variant saved & ATS score updated!');
+  };
+
+  $('btnEdPick').onclick = async () => {
+    if (!state.activeVariant) return;
+    await api(`/api/cv/variants/${state.activeVariant.id}/pick`, {
+      method: 'POST',
+      body: JSON.stringify({ applicationId: $('edAppLink').value || null }),
+    });
+    toast('Picked winning CV variant!');
+    loadStudio();
+  };
+
+  $('exportButtons').querySelectorAll('[data-export]').forEach((btn) => {
+    btn.onclick = () => {
+      if (!state.activeVariant) return;
+      const fmt = btn.dataset.export;
+      const tokQ = state.token ? `?token=${encodeURIComponent(state.token)}` : '';
+      const url = `/api/cv/variants/${state.activeVariant.id}/export/${fmt}${tokQ}`;
+      window.open(url, '_blank');
+    };
+  });
+
+  // Backup
+  $('btnExportBackup').onclick = () => {
+    const tokQ = state.token ? `?token=${encodeURIComponent(state.token)}` : '';
+    window.open(`/api/export${tokQ}`, '_blank');
+  };
+  $('inputImportBackup').onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const payload = JSON.parse(await file.text());
+      const res = await api('/api/import', { method: 'POST', body: JSON.stringify({ data: payload, replace: false }) });
+      toast(`Imported: ${res.counts.applications} apps, ${res.counts.leads} leads, ${res.counts.cvVariants} CVs`);
+    } catch (err) { toast(err.message, true); }
+    e.target.value = '';
+  };
+
+  boot();
+});
+
+async function boot() {
+  try {
+    const info = await api('/api/info');
+    $('aiBadge').textContent = `AI: ${info.ai.activeProvider}`;
+    const check = await api('/api/auth/check');
+    if (check.authRequired && !check.authenticated) {
+      $('authGate').classList.remove('hidden');
+      return;
+    }
+    loadDashboard();
+  } catch (e) {
+    if (e.message !== 'Unauthorized') toast(e.message, true);
+  }
+}

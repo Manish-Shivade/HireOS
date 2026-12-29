@@ -1,0 +1,290 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createApp } = require('../server');
+
+async function startTestServer(opts = {}) {
+  const { app, store } = createApp({ dbPath: ':memory:', authToken: opts.authToken || '' });
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  async function req(method, path, body, headers = {}) {
+    const res = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    let json = null;
+    try { json = text ? JSON.parse(text) : null; } catch { json = null; }
+    return { status: res.status, headers: res.headers, text, json };
+  }
+  async function reqBinary(path, headers = {}) {
+    const res = await fetch(`${baseUrl}${path}`, { headers });
+    const buf = Buffer.from(await res.arrayBuffer());
+    return { status: res.status, headers: res.headers, buf };
+  }
+  return {
+    baseUrl,
+    req,
+    reqBinary,
+    close: () => new Promise((resolve) => {
+      server.close(() => {
+        store.close();
+        resolve();
+      });
+    }),
+  };
+}
+
+const SAMPLE_PROFILE = {
+  name: 'Jordan Lee',
+  headline: 'Senior Site Reliability Engineer',
+  location: 'Seattle, WA',
+  email: 'jordan@example.com',
+  phone: '+1 206 555 0144',
+  social_links: [{ network: 'GitHub', username: 'jordanlee' }],
+  summary: 'SRE with 7 years running AWS and Kubernetes platforms at scale.',
+  skills: [
+    { label: 'Cloud', details: 'AWS, Kubernetes, Terraform, Docker' },
+    { label: 'Observability', details: 'Prometheus, Grafana' },
+  ],
+  experience: [
+    {
+      company: 'Acme Cloud',
+      position: 'Senior SRE',
+      location: 'Remote',
+      start_date: '2021-01',
+      end_date: 'present',
+      highlights: [
+        'Reduced MTTR by 45% using Prometheus alerts and automated runbooks.',
+        'Managed 80+ microservices on AWS EKS with Terraform.',
+      ],
+    },
+  ],
+  projects: [
+    {
+      name: 'k8s-audit',
+      url: 'https://github.com/jordanlee/k8s-audit',
+      highlights: ['Built CLI tool checking 30+ cluster reliability controls.'],
+    },
+  ],
+  education: [{ institution: 'UW', degree: 'B.S.', area: 'Computer Science', date: '2018' }],
+  certifications: ['CKA'],
+};
+
+const SAMPLE_JD = 'Seeking a Senior SRE with Kubernetes, AWS, Terraform, Prometheus, Grafana, CI/CD, and incident response experience. Remote, $170k - $200k.';
+
+test('health, info, themes, and optional auth token gate', async () => {
+  const srv = await startTestServer({ authToken: 'secret-token-123' });
+  try {
+    const h = await srv.req('GET', '/health');
+    assert.equal(h.status, 200);
+    assert.equal(h.json.status, 'healthy');
+
+    const unauth = await srv.req('GET', '/api/leads');
+    assert.equal(unauth.status, 401);
+
+    const authOk = await srv.req('GET', '/api/themes', undefined, { Authorization: 'Bearer secret-token-123' });
+    assert.equal(authOk.status, 200);
+    assert.equal(authOk.json.themes.length, 9);
+    assert.ok(authOk.json.strategies.length >= 4);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('leads CRUD, duplicate protection, mass-assignment block, and single conversion', async () => {
+  const srv = await startTestServer();
+  try {
+    await srv.req('PUT', '/api/profile/master', { data: SAMPLE_PROFILE });
+
+    const created = await srv.req('POST', '/api/leads', {
+      company: 'Stripe',
+      role: 'Senior SRE',
+      source: 'LinkedIn',
+      jobDescription: SAMPLE_JD,
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.json.workMode, 'remote');
+    assert.ok(created.json.salaryRange.includes('170'));
+
+    // Duplicate lead returns 409
+    const dup = await srv.req('POST', '/api/leads', {
+      company: 'stripe',
+      role: 'senior sre',
+    });
+    assert.equal(dup.status, 409);
+
+    // Mass-assignment attempt cannot overwrite id or inject arbitrary properties
+    const patched = await srv.req('PATCH', `/api/leads/${created.json.id}`, {
+      id: 'hacked',
+      injectedField: 'nope',
+      notes: 'Great team',
+    });
+    assert.equal(patched.status, 200);
+    assert.equal(patched.json.id, created.json.id);
+    assert.equal(patched.json.injectedField, undefined);
+    assert.equal(patched.json.notes, 'Great team');
+
+    // Invalid status rejected
+    const badStatus = await srv.req('PATCH', `/api/leads/${created.json.id}`, { status: 'banana' });
+    assert.equal(badStatus.status, 400);
+
+    // Convert lead -> application
+    const app1 = await srv.req('POST', `/api/leads/${created.json.id}/apply`);
+    assert.equal(app1.status, 201);
+    assert.equal(typeof app1.json.probability, 'number');
+    assert.ok(app1.json.matchedKeywords.length >= 4);
+
+    // Second apply blocked (fixes duplicate apply bug)
+    const app2 = await srv.req('POST', `/api/leads/${created.json.id}/apply`);
+    assert.equal(app2.status, 409);
+
+    // Delete application works (was missing in v2)
+    const del = await srv.req('DELETE', `/api/applications/${app1.json.id}`);
+    assert.equal(del.status, 204);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('CV Studio generates multiple variants, supports editing, anti-hallucination check, picking, and multi-format export', async () => {
+  const srv = await startTestServer();
+  try {
+    await srv.req('PUT', '/api/profile/master', { data: SAMPLE_PROFILE });
+    const appRes = await srv.req('POST', '/api/applications', {
+      company: 'Datadog',
+      role: 'Staff SRE',
+      jobDescription: SAMPLE_JD,
+    });
+    assert.equal(appRes.status, 201);
+
+    const gen = await srv.req('POST', '/api/cv/generate', {
+      jobDescription: SAMPLE_JD,
+      targetRole: 'Staff SRE',
+      extraSkillsText: 'Incident Response, CI/CD',
+      applicationId: appRes.json.id,
+      useAi: false,
+      variants: [
+        { strategy: 'ats-balanced', theme: 'engineeringresumes', name: 'Classic ATS' },
+        { strategy: 'technical-focus', theme: 'engineeringclassic', name: 'Tech Skills First' },
+        { strategy: 'compact-1page', theme: 'sb2nov', name: 'Compact 1-Page' },
+      ],
+    });
+    assert.equal(gen.status, 201);
+    assert.equal(gen.json.variants.length, 3);
+
+    const target = gen.json.variants[0];
+    assert.ok(target.atsReport.overall_score > 50);
+
+    // Edit variant independently with a new percentage not in master -> warning triggered
+    const editedProfile = structuredClone(target.profile);
+    editedProfile.experience[0].highlights.push('Boosted reliability by 99% across global regions.');
+    const patched = await srv.req('PATCH', `/api/cv/variants/${target.id}`, {
+      name: 'Edited Winner CV',
+      theme: 'classic',
+      profile: editedProfile,
+    });
+    assert.equal(patched.status, 200);
+    assert.equal(patched.json.name, 'Edited Winner CV');
+    assert.equal(patched.json.theme, 'classic');
+    assert.ok(patched.json.diffWarnings.some((w) => w.type === 'new_metric'));
+
+    // Pick winner and verify link on application
+    const picked = await srv.req('POST', `/api/cv/variants/${target.id}/pick`, {
+      applicationId: appRes.json.id,
+    });
+    assert.equal(picked.status, 200);
+    assert.equal(picked.json.isPicked, true);
+
+    const appDetail = await srv.req('GET', `/api/applications/${appRes.json.id}`);
+    assert.equal(appDetail.json.linkedVariantId, target.id);
+    assert.equal(appDetail.json.variants.length, 3);
+
+    // Export in all formats: docx, html, pdf, md, txt, json
+    const docx = await srv.reqBinary(`/api/cv/variants/${target.id}/export/docx`);
+    assert.equal(docx.status, 200);
+    assert.ok(docx.headers.get('content-type').includes('wordprocessingml'));
+    // DOCX is a ZIP container starting with PK\x03\x04
+    assert.equal(docx.buf[0], 0x50);
+    assert.equal(docx.buf[1], 0x4b);
+
+    const md = await srv.req('GET', `/api/cv/variants/${target.id}/export/md`);
+    assert.equal(md.status, 200);
+    assert.ok(md.text.includes('# Jordan Lee'));
+
+    const txt = await srv.req('GET', `/api/cv/variants/${target.id}/export/txt`);
+    assert.equal(txt.status, 200);
+    assert.ok(txt.text.includes('JORDAN LEE'));
+
+    const pdfHtml = await srv.req('GET', `/api/cv/variants/${target.id}/export/pdf`);
+    assert.equal(pdfHtml.status, 200);
+    assert.ok(pdfHtml.text.includes('Print / Save as PDF'));
+
+    // Live preview endpoint
+    const prev = await srv.req('POST', '/api/cv/preview', {
+      profile: editedProfile,
+      theme: 'harvard',
+      jobDescription: SAMPLE_JD,
+    });
+    assert.equal(prev.status, 200);
+    assert.ok(prev.json.html.includes('Jordan Lee'));
+  } finally {
+    await srv.close();
+  }
+});
+
+test('outreach, interview prep, interviews .ics export, contacts, stats funnel, and backup/restore', async () => {
+  const srv = await startTestServer();
+  try {
+    await srv.req('PUT', '/api/profile/master', { data: SAMPLE_PROFILE });
+    const appRes = await srv.req('POST', '/api/applications', {
+      company: 'Cloudflare',
+      role: 'Reliability Engineer',
+      source: 'Referral',
+      status: 'interviewing',
+      jobDescription: SAMPLE_JD,
+    });
+    const appId = appRes.json.id;
+
+    const cl = await srv.req('POST', `/api/applications/${appId}/outreach`, { kind: 'cover_letter' });
+    assert.equal(cl.status, 200);
+    assert.ok(cl.json.content.includes('Cloudflare'));
+
+    const prep = await srv.req('POST', `/api/applications/${appId}/interview-prep`);
+    assert.equal(prep.status, 200);
+    assert.ok(prep.json.technicalQuestions.length >= 3);
+
+    const iv = await srv.req('POST', '/api/interviews', {
+      applicationId: appId,
+      roundName: 'System Design',
+      roundType: 'system_design',
+      scheduledAt: new Date(Date.now() + 86400_000).toISOString(),
+      durationMin: 60,
+    });
+    assert.equal(iv.status, 201);
+
+    const ics = await srv.req('GET', `/api/interviews/${iv.json.id}/ics`);
+    assert.equal(ics.status, 200);
+    assert.ok(ics.text.includes('BEGIN:VCALENDAR'));
+
+    const stats = await srv.req('GET', '/api/stats');
+    assert.equal(stats.status, 200);
+    assert.equal(stats.json.totalApplications, 1);
+    assert.equal(stats.json.funnel.interviewRatePct, 100);
+
+    const backup = await srv.req('GET', '/api/export');
+    assert.equal(backup.status, 200);
+    assert.equal(backup.json.applications.length, 1);
+
+    const imported = await srv.req('POST', '/api/import', { data: backup.json, replace: true });
+    assert.equal(imported.status, 200);
+    assert.equal(imported.json.counts.applications, 1);
+  } finally {
+    await srv.close();
+  }
+});

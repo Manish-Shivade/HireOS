@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HireOS — Job Search OS &amp; ATS CV Studio</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">HO</div>
+      <div>
+        <h1>HireOS <span class="version-pill">v3</span></h1>
+        <p class="subtitle">Job Search Pipeline · AI Scoring · Multi-Format Editable ATS CV Studio</p>
+      </div>
+    </div>
+    <nav class="main-nav" id="mainNav">
+      <button type="button" class="nav-btn active" data-view="dashboard">Dashboard</button>
+      <button type="button" class="nav-btn" data-view="pipeline">Pipeline</button>
+      <button type="button" class="nav-btn" data-view="leads">Leads</button>
+      <button type="button" class="nav-btn" data-view="studio">CV Studio</button>
+      <button type="button" class="nav-btn" data-view="contacts">Contacts</button>
+      <button type="button" class="nav-btn" data-view="settings">Settings</button>
+    </nav>
+    <div class="topbar-meta">
+      <span id="aiBadge" class="status-pill">AI: checking…</span>
+      <button type="button" class="btn btn-primary btn-sm" id="btnQuickAddApp">+ Add Job</button>
+    </div>
+  </header>
+
+  <div id="authGate" class="auth-gate hidden">
+    <div class="auth-card">
+      <h2>HireOS Access Token Required</h2>
+      <p class="hint">This instance is protected with <code>HIREOS_TOKEN</code>. Enter your token to unlock.</p>
+      <input type="password" id="authTokenInput" placeholder="Enter HIREOS_TOKEN" />
+      <button type="button" class="btn btn-primary" id="btnUnlock">Unlock HireOS</button>
+      <p id="authError" class="error-text hidden"></p>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <main class="container">
+    <!-- ── DASHBOARD ─────────────────────────────────── -->
+    <section class="view active" id="view-dashboard">
+      <div class="kpi-grid" id="dashboardKpis"></div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head"><h3>Conversion Funnel</h3></div>
+          <div id="funnelBox"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>Weekly Goals</h3>
+            <button type="button" class="btn btn-sm btn-ghost" id="btnEditGoals">Edit</button>
+          </div>
+          <div id="goalsBox"></div>
+        </div>
+      </div>
+      <div class="grid-3">
+        <div class="card">
+          <div class="card-head"><h3>Top Opportunities</h3></div>
+          <div id="topOppsBox"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>Upcoming Interviews</h3></div>
+          <div id="upcomingInterviewsBox"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>Follow-Ups &amp; Stale Alerts</h3></div>
+          <div id="alertsBox"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── PIPELINE ──────────────────────────────────── -->
+    <section class="view" id="view-pipeline">
+      <div class="toolbar">
+        <input type="text" id="pipeSearch" class="search-input" placeholder="Search company, role, notes…" />
+        <select id="pipeStatusFilter">
+          <option value="">All statuses</option>
+          <option value="saved">Saved</option>
+          <option value="applied">Applied</option>
+          <option value="screening">Screening</option>
+          <option value="interviewing">Interviewing</option>
+          <option value="final">Final</option>
+          <option value="offer">Offer</option>
+          <option value="rejected">Rejected</option>
+          <option value="withdrawn">Withdrawn</option>
+          <option value="ghosted">Ghosted</option>
+        </select>
+        <select id="pipeSort">
+          <option value="newest">Newest applied</option>
+          <option value="score_desc">Highest match score</option>
+          <option value="activity">Recent activity</option>
+          <option value="company">Company A–Z</option>
+        </select>
+        <div class="seg-toggle">
+          <button type="button" class="seg-btn active" data-pipe-mode="kanban">Kanban</button>
+          <button type="button" class="seg-btn" data-pipe-mode="table">Table</button>
+        </div>
+      </div>
+      <div id="pipelineContainer"></div>
+    </section>
+
+    <!-- ── LEADS ─────────────────────────────────────── -->
+    <section class="view" id="view-leads">
+      <div class="toolbar">
+        <input type="text" id="leadSearch" class="search-input" placeholder="Search leads…" />
+        <button type="button" class="btn btn-secondary" id="btnImportUrl">Import from URL</button>
+        <button type="button" class="btn btn-primary" id="btnNewLead">+ Add Lead</button>
+      </div>
+      <div class="card">
+        <div id="leadsList"></div>
+      </div>
+    </section>
+
+    <!-- ── CV STUDIO ─────────────────────────────────── -->
+    <section class="view" id="view-studio">
+      <div class="studio-subnav">
+        <button type="button" class="subtab active" data-studio-tab="generate">1. Profile &amp; Generate Variants</button>
+        <button type="button" class="subtab" data-studio-tab="variants">2. Compare &amp; Pick (<span id="variantCountBadge">0</span>)</button>
+        <button type="button" class="subtab" data-studio-tab="editor">3. Live CV Editor &amp; Export</button>
+        <div class="studio-actions">
+          <button type="button" class="btn btn-sm btn-secondary" id="btnLoadSample">Load Sample Profile &amp; JD</button>
+          <button type="button" class="btn btn-sm btn-primary" id="btnGenerateVariants">Generate CV Variants</button>
+        </div>
+      </div>
+
+      <!-- Subtab 1: Master Profile + JD + Multi-variant selector -->
+      <div class="studio-panel active" id="studio-generate">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h3>Master Candidate Profile</h3>
+              <button type="button" class="btn btn-sm btn-primary" id="btnSaveMaster">Save Master Profile</button>
+            </div>
+            <p class="hint">Saved permanently in SQLite. Used as the single source of truth for all tailored CV variants.</p>
+            <div class="grid-2">
+              <div class="field"><label>Full Name *</label><input type="text" id="mpName" placeholder="Jane Doe" /></div>
+              <div class="field"><label>Headline / Current Role</label><input type="text" id="mpHeadline" placeholder="Senior Software Engineer" /></div>
+              <div class="field"><label>Email</label><input type="email" id="mpEmail" placeholder="jane@example.com" /></div>
+              <div class="field"><label>Phone</label><input type="text" id="mpPhone" placeholder="+1 415 555 0142" /></div>
+              <div class="field"><label>Location</label><input type="text" id="mpLocation" placeholder="San Francisco, CA" /></div>
+              <div class="field"><label>Website / Portfolio</label><input type="text" id="mpWebsite" placeholder="https://janedoe.dev" /></div>
+              <div class="field"><label>LinkedIn</label><input type="text" id="mpLinkedIn" placeholder="linkedin.com/in/janedoe" /></div>
+              <div class="field"><label>GitHub</label><input type="text" id="mpGitHub" placeholder="github.com/janedoe" /></div>
+            </div>
+            <div class="field"><label>Professional Summary</label><textarea id="mpSummary" rows="3" placeholder="2–3 lines summarizing your impact and core strengths…"></textarea></div>
+            <div class="field">
+              <label>Skills (one category per line: <code>Label: skill1, skill2</code>)</label>
+              <textarea id="mpSkills" rows="4" placeholder="Languages: Python, TypeScript, Go&#10;Cloud &amp; DevOps: AWS, Kubernetes, Terraform, Docker"></textarea>
+            </div>
+            <div class="card-subhead">
+              <h4>Experience</h4>
+              <button type="button" class="btn btn-sm btn-ghost" id="btnAddExp">+ Add Role</button>
+            </div>
+            <div id="mpExpList"></div>
+            <div class="card-subhead">
+              <h4>Projects</h4>
+              <button type="button" class="btn btn-sm btn-ghost" id="btnAddProj">+ Add Project</button>
+            </div>
+            <div id="mpProjList"></div>
+            <div class="card-subhead">
+              <h4>Education</h4>
+              <button type="button" class="btn btn-sm btn-ghost" id="btnAddEdu">+ Add Education</button>
+            </div>
+            <div id="mpEduList"></div>
+            <div class="field">
+              <label>Certifications (one per line)</label>
+              <textarea id="mpCerts" rows="2" placeholder="AWS Solutions Architect Associate&#10;CKA — Certified Kubernetes Administrator"></textarea>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Target Job Description &amp; Formats</h3>
+              <select id="studioAppLink" class="inline-select">
+                <option value="">Link to application (optional)</option>
+              </select>
+            </div>
+            <div class="field"><label>Target Role Title (optional override)</label><input type="text" id="stTargetRole" placeholder="e.g., Senior Site Reliability Engineer" /></div>
+            <div class="field">
+              <div class="label-row">
+                <label>Job Description (JD)</label>
+                <button type="button" class="link-btn" id="btnScanJd">Analyze JD &amp; Red Flags</button>
+              </div>
+              <textarea id="stJd" rows="9" placeholder="Paste the full job description here…"></textarea>
+            </div>
+            <div id="jdInsightsBox" class="insights-box hidden"></div>
+            <div class="field">
+              <label>Extra Skills Related to This JD (comma-separated)</label>
+              <textarea id="stExtraSkills" rows="2" placeholder="Prometheus, Grafana, Incident Response, Chaos Engineering…"></textarea>
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label>Page Size</label>
+                <select id="stPageSize">
+                  <option value="us-letter">US Letter</option>
+                  <option value="a4">A4</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Options</label>
+                <label class="checkbox-inline"><input type="checkbox" id="stUseAi" checked /> Use AI Tailoring (if configured)</label>
+                <label class="checkbox-inline"><input type="checkbox" id="stBoldKw" /> Bold matched JD keywords</label>
+              </div>
+            </div>
+            <div class="card-subhead"><h4>Choose CV Formats to Generate</h4></div>
+            <div id="strategyCheckboxes" class="strategy-grid"></div>
+            <p class="hint">Generate several formats at once, compare their ATS scores side-by-side, edit any variant freely, and export to PDF, DOCX, HTML, Markdown, or plain text.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Subtab 2: Compare & Pick -->
+      <div class="studio-panel" id="studio-variants">
+        <div class="card">
+          <div class="card-head">
+            <h3>Generated CV Variants</h3>
+            <span class="hint">Ranked by ATS match score — edit any variant, compare, pick the winner, or export.</span>
+          </div>
+          <div id="variantsGrid" class="variants-grid"></div>
+        </div>
+      </div>
+
+      <!-- Subtab 3: Live Per-Variant Editor -->
+      <div class="studio-panel" id="studio-editor">
+        <div id="editorEmpty" class="card empty-state">
+          <p>Select a CV variant from <strong>Compare &amp; Pick</strong> (or generate new variants) to edit and preview it live.</p>
+        </div>
+        <div id="editorWorkspace" class="editor-grid hidden">
+          <div class="card editor-controls">
+            <div class="card-head">
+              <h3>Editing: <span id="edTitle">Variant</span></h3>
+              <div class="btn-row">
+                <button type="button" class="btn btn-sm btn-secondary" id="btnEdPick">Pick Winner</button>
+                <button type="button" class="btn btn-sm btn-primary" id="btnEdSave">Save Variant</button>
+              </div>
+            </div>
+            <div id="edAtsSummary" class="ats-banner"></div>
+            <div id="edWarnings" class="warning-box hidden"></div>
+            <div class="grid-2">
+              <div class="field"><label>Variant Name</label><input type="text" id="edName" /></div>
+              <div class="field"><label>Design Theme (9 ATS-verified)</label><select id="edTheme"></select></div>
+              <div class="field"><label>Accent Color</label><input type="text" id="edColor" placeholder="#004f90 or leave blank" /></div>
+              <div class="field"><label>Page Size</label><select id="edPageSize"><option value="us-letter">US Letter</option><option value="a4">A4</option></select></div>
+            </div>
+            <label class="checkbox-inline"><input type="checkbox" id="edBoldKw" /> Bold matched JD keywords in preview &amp; export</label>
+            <div class="field"><label>Section Order (comma-separated)</label><input type="text" id="edSectionOrder" placeholder="summary, experience, skills, projects, education, certifications" /></div>
+            <div class="field"><label>Full Name</label><input type="text" id="edPName" /></div>
+            <div class="field"><label>Target Headline</label><input type="text" id="edPHeadline" /></div>
+            <div class="field"><label>Summary</label><textarea id="edPSummary" rows="3"></textarea></div>
+            <div class="field"><label>Skills (<code>Category: skill1, skill2</code> per line)</label><textarea id="edPSkills" rows="4"></textarea></div>
+            <div class="card-subhead"><h4>Experience Bullets</h4></div>
+            <div id="edExpEditor"></div>
+            <div class="card-subhead"><h4>Project Bullets</h4></div>
+            <div id="edProjEditor"></div>
+            <div class="field"><label>Certifications (one per line)</label><textarea id="edPCerts" rows="2"></textarea></div>
+            <div class="field"><label>Link to Application</label><select id="edAppLink"></select></div>
+          </div>
+
+          <div class="card preview-pane">
+            <div class="card-head">
+              <h3>Live Preview &amp; Export</h3>
+              <div class="btn-row" id="exportButtons">
+                <button type="button" class="btn btn-sm btn-primary" data-export="pdf">Print / PDF</button>
+                <button type="button" class="btn btn-sm btn-secondary" data-export="docx">DOCX</button>
+                <button type="button" class="btn btn-sm btn-secondary" data-export="html">HTML</button>
+                <button type="button" class="btn btn-sm btn-secondary" data-export="md">MD</button>
+                <button type="button" class="btn btn-sm btn-secondary" data-export="txt">TXT</button>
+              </div>
+            </div>
+            <iframe id="cvPreviewFrame" class="cv-iframe" title="Live CV Preview"></iframe>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── CONTACTS ──────────────────────────────────── -->
+    <section class="view" id="view-contacts">
+      <div class="toolbar">
+        <input type="text" id="contactSearch" class="search-input" placeholder="Search contacts or companies…" />
+        <button type="button" class="btn btn-primary" id="btnNewContact">+ Add Contact</button>
+      </div>
+      <div class="card"><div id="contactsList"></div></div>
+    </section>
+
+    <!-- ── SETTINGS ──────────────────────────────────── -->
+    <section class="view" id="view-settings">
+      <div class="grid-2">
+        <div class="card">
+          <h3>AI Providers &amp; System Status</h3>
+          <div id="settingsStatus"></div>
+          <p class="hint">Configure <code>GEMINI_API_KEY</code>, <code>ANTHROPIC_API_KEY</code>, <code>OPENAI_API_KEY</code>, or <code>OLLAMA_BASE_URL</code> in <code>.env</code>. Without any key, HireOS still runs full deterministic ATS scoring and multi-variant CV tailoring.</p>
+        </div>
+        <div class="card">
+          <h3>Backup &amp; Restore</h3>
+          <p class="hint">All data is persisted in SQLite. Export a complete JSON snapshot anytime or restore from a previous backup.</p>
+          <div class="btn-row">
+            <button type="button" class="btn btn-primary" id="btnExportBackup">Export Full Backup (JSON)</button>
+            <label class="btn btn-secondary file-btn">
+              Import Backup (Merge)
+              <input type="file" id="inputImportBackup" accept=".json" hidden />
+            </label>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ── DETAIL DRAWER ───────────────────────────────── -->
+  <aside id="drawer" class="drawer hidden">
+    <div class="drawer-head">
+      <h2 id="drawerTitle">Application</h2>
+      <button type="button" class="icon-btn" id="btnCloseDrawer">&times;</button>
+    </div>
+    <div id="drawerBody" class="drawer-body"></div>
+  </aside>
+
+  <!-- ── MODAL ───────────────────────────────────────── -->
+  <div id="modalBackdrop" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="modalTitle">Modal</h3>
+        <button type="button" class="icon-btn" id="btnCloseModal">&times;</button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

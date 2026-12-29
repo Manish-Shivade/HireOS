@@ -26,6 +26,9 @@ jobs:
       - name: Syntax check
         run: npm run check
 
+      - name: Run automated tests
+        run: npm test
+
       - name: Shell script check
         run: bash -n deploy.sh setup.sh
 
