@@ -8,6 +8,8 @@ const compression = require('compression');
 const helmet = require('helmet');
 const PKG_VERSION = require('./package.json').version;
 const { createLogger, createHttpLogger } = require('./lib/logger');
+const { rowsToCsv, csvToObjects } = require('./lib/csv');
+const { buildOpenApiSpec, renderApiDocsHtml } = require('./lib/openapi');
 const { createDatabase, VALID_LEAD_STATUSES, VALID_APP_STATUSES } = require('./lib/db');
 const {
   analyzeAts,
@@ -218,7 +220,7 @@ function createApp(options = {}) {
   });
 
   app.use('/api', (req, res, next) => {
-    if (req.path === '/info' || req.path === '/auth/check') return next();
+    if (req.path === '/info' || req.path === '/auth/check' || req.path === '/openapi.json' || req.path === '/docs') return next();
     if (!authToken) return next();
     const authHeader = req.get('authorization') || '';
     const bearer = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
@@ -249,6 +251,15 @@ function createApp(options = {}) {
       themesCount: AVAILABLE_THEMES.length,
       strategiesCount: VARIANT_STRATEGIES.length,
     });
+  });
+
+  app.get('/api/openapi.json', (req, res) => {
+    res.json(buildOpenApiSpec(PKG_VERSION));
+  });
+
+  app.get('/api/docs', (req, res) => {
+    const spec = buildOpenApiSpec(PKG_VERSION);
+    res.type('html').send(renderApiDocsHtml(spec));
   });
 
   app.get('/api/search', (req, res) => {
@@ -494,6 +505,65 @@ function createApp(options = {}) {
     return res.json(store.updateLead(req.params.id, patch));
   });
 
+  const LEAD_CSV_COLS = [
+    { header: 'company', get: (r) => r.company },
+    { header: 'role', get: (r) => r.role },
+    { header: 'status', get: (r) => r.status },
+    { header: 'priority', get: (r) => r.priority },
+    { header: 'source', get: (r) => r.source },
+    { header: 'work_mode', get: (r) => r.workMode },
+    { header: 'location', get: (r) => r.location },
+    { header: 'salary_range', get: (r) => r.salaryRange },
+    { header: 'url', get: (r) => r.url },
+    { header: 'notes', get: (r) => r.notes },
+    { header: 'date_found', get: (r) => r.dateFound },
+  ];
+
+  app.get('/api/leads/export.csv', (req, res) => {
+    const leads = store.listLeads();
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="hireos-leads.csv"');
+    res.send(rowsToCsv(LEAD_CSV_COLS, leads));
+  });
+
+  app.post('/api/leads/import-csv', (req, res) => {
+    const csvText = req.body && typeof req.body.csv === 'string' ? req.body.csv : '';
+    if (!csvText.trim()) return res.status(400).json({ error: 'csv string is required' });
+    const rows = csvToObjects(csvText).slice(0, 500);
+    let imported = 0;
+    let skipped = 0;
+    const errors = [];
+    rows.forEach((r, idx) => {
+      const company = String(r.company || '').trim();
+      const role = String(r.role || '').trim();
+      if (!company || !role) {
+        errors.push(`Row ${idx + 2}: missing company or role`);
+        return;
+      }
+      const url = r.url ? String(r.url).trim() : null;
+      if (store.findDuplicateLead({ company, role, url })) {
+        skipped += 1;
+        return;
+      }
+      const status = VALID_LEAD_STATUSES.includes(r.status) ? r.status : 'considering';
+      const priority = VALID_PRIORITIES.has(r.priority) ? r.priority : 'medium';
+      store.createLead({
+        company,
+        role,
+        status,
+        priority,
+        source: r.source || null,
+        workMode: r.work_mode || r.workmode || null,
+        location: r.location || null,
+        salaryRange: r.salary_range || r.salaryrange || null,
+        url,
+        notes: r.notes || null,
+      });
+      imported += 1;
+    });
+    return res.json({ imported, skipped, errors });
+  });
+
   app.post('/api/leads/bulk', (req, res) => {
     const body = req.body || {};
     const ids = Array.isArray(body.ids) ? [...new Set(body.ids.map(String).filter(Boolean))].slice(0, 200) : [];
@@ -586,6 +656,70 @@ function createApp(options = {}) {
     }).map((a) => ({ ...a, driftSeverity: evaluateRoleDrift(a).severity }));
     const page = paginateList(all, req.query);
     res.json({ applications: page.items, total: page.total, limit: page.limit, offset: page.offset, hasMore: page.hasMore });
+  });
+
+  const APP_CSV_COLS = [
+    { header: 'company', get: (r) => r.company },
+    { header: 'role', get: (r) => r.role },
+    { header: 'status', get: (r) => r.status },
+    { header: 'priority', get: (r) => r.priority },
+    { header: 'match_score', get: (r) => r.probability ?? '' },
+    { header: 'source', get: (r) => r.source },
+    { header: 'work_mode', get: (r) => r.workMode },
+    { header: 'location', get: (r) => r.location },
+    { header: 'salary_range', get: (r) => r.salaryRange },
+    { header: 'url', get: (r) => r.url },
+    { header: 'follow_up_date', get: (r) => r.followUpDate },
+    { header: 'notes', get: (r) => r.notes },
+    { header: 'date_applied', get: (r) => r.dateApplied },
+  ];
+
+  app.get('/api/applications/export.csv', (req, res) => {
+    const apps = store.listApplications();
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="hireos-applications.csv"');
+    res.send(rowsToCsv(APP_CSV_COLS, apps));
+  });
+
+  app.post('/api/applications/import-csv', (req, res) => {
+    const csvText = req.body && typeof req.body.csv === 'string' ? req.body.csv : '';
+    if (!csvText.trim()) return res.status(400).json({ error: 'csv string is required' });
+    const rows = csvToObjects(csvText).slice(0, 500);
+    let imported = 0;
+    let skipped = 0;
+    const errors = [];
+    rows.forEach((r, idx) => {
+      const company = String(r.company || '').trim();
+      const role = String(r.role || '').trim();
+      if (!company || !role) {
+        errors.push(`Row ${idx + 2}: missing company or role`);
+        return;
+      }
+      const url = r.url ? String(r.url).trim() : null;
+      if (store.findDuplicateApplication({ company, role, url })) {
+        skipped += 1;
+        return;
+      }
+      const status = VALID_APP_STATUSES.includes(r.status) ? r.status : 'applied';
+      const priority = VALID_PRIORITIES.has(r.priority) ? r.priority : 'medium';
+      const scoreVal = r.match_score !== '' && r.match_score !== undefined ? Number(r.match_score) : NaN;
+      store.createApplication({
+        company,
+        role,
+        status,
+        priority,
+        probability: Number.isFinite(scoreVal) ? scoreVal : null,
+        source: r.source || null,
+        workMode: r.work_mode || r.workmode || null,
+        location: r.location || null,
+        salaryRange: r.salary_range || r.salaryrange || null,
+        url,
+        followUpDate: r.follow_up_date || null,
+        notes: r.notes || null,
+      });
+      imported += 1;
+    });
+    return res.json({ imported, skipped, errors });
   });
 
   app.get('/api/applications/:id', (req, res) => {

@@ -2466,10 +2466,60 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
   });
 
-  // Backup
+  // Backup & CSV Portability
   $('btnExportBackup').onclick = () => {
     authDownload('/api/export', 'hireos-backup.json');
   };
+  $('btnExportAppsCsv').onclick = () => authDownload('/api/applications/export.csv', 'hireos-applications.csv');
+  $('btnExportLeadsCsv').onclick = () => authDownload('/api/leads/export.csv', 'hireos-leads.csv');
+  $('inputImportAppsCsv').onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const csv = await file.text();
+      const res = await api('/api/applications/import-csv', { method: 'POST', body: JSON.stringify({ csv }) });
+      toast(`Apps CSV: ${res.imported} imported, ${res.skipped} duplicate(s) skipped${res.errors.length ? `, ${res.errors.length} error(s)` : ''}`);
+    } catch (err) { toast(err.message, true); }
+    e.target.value = '';
+  };
+  $('inputImportLeadsCsv').onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const csv = await file.text();
+      const res = await api('/api/leads/import-csv', { method: 'POST', body: JSON.stringify({ csv }) });
+      toast(`Leads CSV: ${res.imported} imported, ${res.skipped} duplicate(s) skipped${res.errors.length ? `, ${res.errors.length} error(s)` : ''}`);
+    } catch (err) { toast(err.message, true); }
+    e.target.value = '';
+  };
+  const btnNotifs = $('btnEnableNotifs');
+  if (btnNotifs) {
+    const syncNotifBtn = () => {
+      const enabled = localStorage.getItem('hireos_notifs') === '1' && typeof Notification !== 'undefined' && Notification.permission === 'granted';
+      btnNotifs.textContent = enabled ? 'Reminders On ✓' : 'Enable Follow-up Reminders';
+    };
+    syncNotifBtn();
+    btnNotifs.onclick = async () => {
+      if (typeof Notification === 'undefined') {
+        toast('Browser notifications are not supported in this browser.', true);
+        return;
+      }
+      if (localStorage.getItem('hireos_notifs') === '1') {
+        localStorage.removeItem('hireos_notifs');
+        syncNotifBtn();
+        toast('Follow-up reminders disabled');
+        return;
+      }
+      const perm = await Notification.requestPermission();
+      if (perm === 'granted') {
+        localStorage.setItem('hireos_notifs', '1');
+        syncNotifBtn();
+        toast('Follow-up & interview reminders enabled (max 1 nudge/day)');
+      } else {
+        toast('Notification permission denied by browser', true);
+      }
+    };
+  }
   $('inputImportBackup').onchange = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -2683,6 +2733,24 @@ function updateNavBadges(stats) {
   };
   setBadge('dashboard', alertCount);
   setBadge('pipeline', ivCount);
+
+  // Optional daily browser notification nudge when user explicitly opted in
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    if (
+      (alertCount > 0 || ivCount > 0) &&
+      localStorage.getItem('hireos_notifs') === '1' &&
+      localStorage.getItem('hireos_notifs_last') !== today &&
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'granted'
+    ) {
+      localStorage.setItem('hireos_notifs_last', today);
+      const parts = [];
+      if (ivCount > 0) parts.push(`${ivCount} upcoming interview(s)`);
+      if (alertCount > 0) parts.push(`${alertCount} follow-up / stale alert(s)`);
+      new Notification('HireOS Daily Check-in', { body: `Needs attention: ${parts.join(' · ')}` });
+    }
+  } catch { /* ignore notification errors */ }
 }
 
 function openCmdK() {

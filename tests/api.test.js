@@ -960,3 +960,44 @@ test('pagination metadata across list endpoints and async radar scan job lookup'
     await srv.close();
   }
 });
+
+test('OpenAPI 3.1 docs and CSV export/import roundtrip with duplicate skipping', async () => {
+  const srv = await startTestServer();
+  try {
+    const spec = await srv.req('GET', '/api/openapi.json');
+    assert.equal(spec.status, 200);
+    assert.equal(spec.json.openapi, '3.1.0');
+    assert.ok(Object.keys(spec.json.paths).length >= 35);
+
+    const docs = await srv.req('GET', '/api/docs');
+    assert.equal(docs.status, 200);
+    assert.ok(docs.text.includes('HireOS API Docs'));
+
+    // Leads CSV import + duplicate skip + export
+    const leadCsv = 'company,role,status,work_mode,notes\nCsvCo,"Senior, SRE",saved,remote,"=cmd|danger"\nCsvCo,Senior SRE,saved,remote,dup\n';
+    const lImp = await srv.req('POST', '/api/leads/import-csv', { csv: leadCsv });
+    assert.equal(lImp.status, 200);
+    assert.equal(lImp.json.imported, 2);
+
+    const lDup = await srv.req('POST', '/api/leads/import-csv', { csv: 'company,role\nCsvCo,Senior SRE\n' });
+    assert.equal(lDup.json.skipped, 1);
+
+    const lExp = await srv.req('GET', '/api/leads/export.csv');
+    assert.equal(lExp.status, 200);
+    assert.ok(lExp.headers.get('content-type').includes('text/csv'));
+    assert.ok(lExp.text.includes("'=cmd|danger"));
+
+    // Applications CSV import + export
+    const appCsv = 'company,role,status,match_score,source\nAppCsvCo,Staff SRE,interviewing,84,Greenhouse\n';
+    const aImp = await srv.req('POST', '/api/applications/import-csv', { csv: appCsv });
+    assert.equal(aImp.status, 200);
+    assert.equal(aImp.json.imported, 1);
+
+    const aExp = await srv.req('GET', '/api/applications/export.csv');
+    assert.equal(aExp.status, 200);
+    assert.ok(aExp.text.includes('AppCsvCo'));
+    assert.ok(aExp.text.includes('84'));
+  } finally {
+    await srv.close();
+  }
+});

@@ -39,6 +39,8 @@ const {
   normalizeLeverJobs,
   normalizeAshbyJobs,
 } = require('../lib/atsRadar');
+const { escapeCsvCell, rowsToCsv, csvToObjects } = require('../lib/csv');
+const { buildOpenApiSpec, renderApiDocsHtml } = require('../lib/openapi');
 
 const MASTER = {
   name: 'Jordan Lee',
@@ -229,4 +231,26 @@ test('atsRadar: normalizes Greenhouse/Lever/Ashby payloads and scores fit', () =
   }, { name: 'Z', slug: 'z' });
   assert.equal(ab[0].workMode, 'remote');
   assert.ok(computeFitScore(ab[0], MASTER).fitScore >= 60);
+});
+
+test('csv: RFC-4180 roundtrip and formula-injection neutralization', () => {
+  assert.equal(escapeCsvCell('=SUM(A1:A2)'), "'=SUM(A1:A2)");
+  assert.equal(escapeCsvCell('-42.5'), '-42.5');
+  const csv = rowsToCsv(
+    [{ header: 'company', get: (r) => r.company }, { header: 'notes', get: (r) => r.notes }],
+    [{ company: 'Acme, "Inc."', notes: 'line1\nline2' }]
+  );
+  const parsed = csvToObjects(csv);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].company, 'Acme, "Inc."');
+  assert.equal(parsed[0].notes, 'line1\nline2');
+});
+
+test('openapi: builds OpenAPI 3.1 spec and offline HTML docs', () => {
+  const spec = buildOpenApiSpec('3.0.0');
+  assert.equal(spec.openapi, '3.1.0');
+  assert.ok(Object.keys(spec.paths).length >= 35);
+  const html = renderApiDocsHtml(spec);
+  assert.ok(html.includes('HireOS API Docs'));
+  assert.ok(html.includes('/api/applications'));
 });

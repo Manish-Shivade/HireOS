@@ -10,7 +10,7 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "build": "node scripts/build.js",
-    "check": "node --check server.js && node --check scripts/build.js && node --check lib/logger.js && node --check lib/db.js && node --check lib/atsAnalyzer.js && node --check lib/cvEngine.js && node --check lib/docxExport.js && node --check lib/ai.js && node --check lib/portalSearch.js && node --check lib/resumeParser.js && node --check lib/jobImporter.js && node --check lib/atsRadar.js && node --check lib/intelligence.js && node --check lib/humanizer.js && node --check public/app.js",
+    "check": "node --check server.js && node --check scripts/build.js && node --check lib/logger.js && node --check lib/csv.js && node --check lib/openapi.js && node --check lib/db.js && node --check lib/atsAnalyzer.js && node --check lib/cvEngine.js && node --check lib/docxExport.js && node --check lib/ai.js && node --check lib/portalSearch.js && node --check lib/resumeParser.js && node --check lib/jobImporter.js && node --check lib/atsRadar.js && node --check lib/intelligence.js && node --check lib/humanizer.js && node --check public/app.js",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format:check": "prettier --check .",

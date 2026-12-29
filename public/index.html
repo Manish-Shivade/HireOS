@@ -619,15 +619,31 @@
           <h3>AI Providers &amp; System Status</h3>
           <div id="settingsStatus"></div>
           <p class="hint">Configure <code>GEMINI_API_KEY</code>, <code>ANTHROPIC_API_KEY</code>, <code>OPENAI_API_KEY</code>, or <code>OLLAMA_BASE_URL</code> in <code>.env</code>. Without any key, HireOS still runs full deterministic ATS scoring and multi-variant CV tailoring.</p>
+          <div class="btn-row" style="margin-top:10px;">
+            <a href="/api/docs" target="_blank" rel="noopener" class="btn btn-sm btn-secondary">Open API Docs (OpenAPI)</a>
+            <button type="button" class="btn btn-sm btn-secondary" id="btnEnableNotifs">Enable Follow-up Reminders</button>
+          </div>
         </div>
         <div class="card">
-          <h3>Backup &amp; Restore</h3>
-          <p class="hint">All data is persisted in SQLite. Export a complete JSON snapshot anytime or restore from a previous backup.</p>
+          <h3>Backup, CSV &amp; Restore</h3>
+          <p class="hint">All data is persisted in SQLite. Export JSON snapshots or RFC-4180 CSVs for spreadsheets anytime.</p>
           <div class="btn-row">
             <button type="button" class="btn btn-primary" id="btnExportBackup">Export Full Backup (JSON)</button>
             <label class="btn btn-secondary file-btn">
               Import Backup (Merge)
               <input type="file" id="inputImportBackup" accept=".json" hidden />
+            </label>
+          </div>
+          <div class="btn-row" style="margin-top:8px;">
+            <button type="button" class="btn btn-sm btn-secondary" id="btnExportAppsCsv">Export Apps CSV</button>
+            <label class="btn btn-sm btn-ghost file-btn">
+              Import Apps CSV
+              <input type="file" id="inputImportAppsCsv" accept=".csv,text/csv" hidden />
+            </label>
+            <button type="button" class="btn btn-sm btn-secondary" id="btnExportLeadsCsv">Export Leads CSV</button>
+            <label class="btn btn-sm btn-ghost file-btn">
+              Import Leads CSV
+              <input type="file" id="inputImportLeadsCsv" accept=".csv,text/csv" hidden />
             </label>
           </div>
         </div>
