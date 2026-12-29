@@ -23,6 +23,7 @@ const { buildPortalSearchUrl, runPortalChatSearch } = require('./lib/portalSearc
 const { parseResumeUpload } = require('./lib/resumeParser');
 const { importJobFromUrl } = require('./lib/jobImporter');
 const { scanRadarCompanies, checkJobLiveness, computeFitScore } = require('./lib/atsRadar');
+const { humanizeProfileSmart, computeHumanScore } = require('./lib/humanizer');
 const {
   auditCvLandminesSmart,
   buildDefenseCheatSheetMarkdown,
@@ -745,6 +746,7 @@ function createApp(options = {}) {
     const pageSize = body.pageSize === 'a4' ? 'a4' : 'us-letter';
     const boldMatchedKeywords = Boolean(body.boldMatchedKeywords);
     const useAi = body.useAi !== false;
+    const shouldHumanize = body.humanize !== false;
 
     let requestedVariants = Array.isArray(body.variants) && body.variants.length
       ? body.variants
@@ -775,11 +777,22 @@ function createApp(options = {}) {
         provider: String(body.provider || ''),
       });
 
-      const atsReport = analyzeAts(tailored.profile, jobDescription, {
+      let finalProfile = tailored.profile;
+      let aiNotes = tailored.aiNotes || '';
+      if (shouldHumanize) {
+        const hum = await humanizeProfileSmart(finalProfile, { useAi });
+        finalProfile = hum.profile;
+        if (hum.removedTells > 0 || hum.aiUsed) {
+          aiNotes = `${aiNotes} · Humanized (${hum.beforeHumanScore}→${hum.afterHumanScore}, ${hum.removedTells} AI cliché(s) removed)`.trim();
+        }
+      }
+
+      const atsReport = analyzeAts(finalProfile, jobDescription, {
         aiUsed: tailored.aiUsed,
-        aiNotes: tailored.aiNotes,
+        aiNotes,
       });
-      const diffWarnings = computeDiffAgainstMaster(inputProfile, tailored.profile, extraSkillsText);
+      atsReport.humanScore = computeHumanScore(finalProfile).humanScore;
+      const diffWarnings = computeDiffAgainstMaster(inputProfile, finalProfile, extraSkillsText);
 
       const saved = store.createVariant({
         applicationId: body.applicationId || null,
@@ -794,11 +807,11 @@ function createApp(options = {}) {
         jobDescription,
         targetRole,
         extraSkillsText,
-        profile: tailored.profile,
+        profile: finalProfile,
         atsReport,
         diffWarnings,
         aiUsed: tailored.aiUsed,
-        aiNotes: tailored.aiNotes,
+        aiNotes,
       });
       createdVariants.push(saved);
     }
@@ -1165,6 +1178,13 @@ function createApp(options = {}) {
   });
 
   // ─── Unique Career Intelligence Endpoints ─────────────
+  app.post('/api/cv/humanize', aiRateLimit, async (req, res) => {
+    const body = req.body || {};
+    const profile = body.profile ? normalizeProfile(body.profile) : store.getMasterProfile().data;
+    const result = await humanizeProfileSmart(profile, { useAi: body.useAi !== false });
+    return res.json(result);
+  });
+
   app.post('/api/cv/landmines', aiRateLimit, async (req, res) => {
     const body = req.body || {};
     const profile = body.profile ? normalizeProfile(body.profile) : store.getMasterProfile().data;

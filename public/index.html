@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>HireOS — Job Search OS &amp; ATS CV Studio</title>
-  <link rel="stylesheet" href="/styles.css?v=3.4.0" />
+  <link rel="stylesheet" href="/styles.css?v=3.5.0" />
 </head>
 <body>
   <header class="topbar">
@@ -326,6 +326,7 @@
                 <option value="interviewer">Interviewer Screen (B2B)</option>
               </select>
               <button type="button" class="btn btn-sm btn-primary" id="btnMpLandmines">Landmine Check</button>
+              <button type="button" class="btn btn-sm btn-secondary" id="btnMpHumanize" title="Remove AI clichés and make wording sound natural and real">Humanize CV</button>
               <button type="button" class="btn btn-sm btn-secondary" id="btnMpDefenseSheet">Defense Sheet</button>
               <button type="button" class="btn btn-sm btn-secondary" id="btnMpShareCard">Share Card</button>
             </div>
@@ -412,6 +413,7 @@
               <div class="field">
                 <label>Options</label>
                 <label class="checkbox-inline"><input type="checkbox" id="stUseAi" checked /> Use AI Tailoring (if configured)</label>
+                <label class="checkbox-inline"><input type="checkbox" id="stHumanize" checked /> Humanize wording (real, natural voice — no AI clichés)</label>
                 <label class="checkbox-inline"><input type="checkbox" id="stBoldKw" /> Bold matched JD keywords</label>
               </div>
             </div>
@@ -455,6 +457,7 @@
                   <option value="interviewer">Interviewer Screen (B2B)</option>
                 </select>
                 <button type="button" class="btn btn-sm btn-secondary" id="btnEdLandmines">Landmine Check</button>
+                <button type="button" class="btn btn-sm btn-secondary" id="btnEdHumanize" title="Remove AI clichés and rewrite in real human wording">Humanize</button>
                 <button type="button" class="btn btn-sm btn-ghost" id="btnEdDefenseSheet" title="Printable Defend-Every-Line Cheat Sheet / Screening Guide">Defense Sheet</button>
                 <button type="button" class="btn btn-sm btn-ghost" id="btnEdShareCard" title="Anonymized Bluff-Risk Card (no PII)">Share Card</button>
                 <button type="button" class="btn btn-sm btn-secondary" id="btnEdPick">Pick Winner</button>
@@ -724,6 +727,6 @@
     </div>
   </aside>
 
-  <script src="/app.js?v=3.4.0"></script>
+  <script src="/app.js?v=3.5.0"></script>
 </body>
 </html>

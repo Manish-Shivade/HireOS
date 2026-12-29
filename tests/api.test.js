@@ -773,3 +773,50 @@ test('Live ATS Radar: normalizers (Greenhouse/Lever/Ashby), fit scoring, company
     await srv.close();
   }
 });
+
+test('CV Humanizer removes AI clichés while preserving metrics, facts, and tech stack', async () => {
+  const srv = await startTestServer();
+  try {
+    const roboticProfile = {
+      name: 'Sam Patel',
+      headline: 'Senior SRE',
+      summary: 'Results-driven SRE with a proven track record of utilizing cutting-edge cloud tooling, passionate about seamless reliability.',
+      skills: [{ label: 'Cloud', details: 'AWS, Kubernetes, Terraform' }],
+      experience: [{
+        company: 'InfraCorp',
+        position: 'Senior SRE',
+        highlights: [
+          'Spearheaded the migration of 40 microservices utilizing Terraform and AWS EKS, reducing MTTR by 42%, ensuring optimal performance.',
+          'Leveraged robust observability tooling — Prometheus — Grafana — cutting cloud spend by $180k/year, driving significant business value.',
+        ],
+      }],
+    };
+    await srv.req('PUT', '/api/profile/master', { data: roboticProfile });
+
+    const hum = await srv.req('POST', '/api/cv/humanize', { profile: roboticProfile, useAi: false });
+    assert.equal(hum.status, 200);
+    assert.ok(hum.json.afterHumanScore > hum.json.beforeHumanScore);
+    assert.ok(hum.json.changes.length >= 3);
+    assert.ok(!/results-driven|spearheaded|utilizing|leveraged|cutting-edge|ensuring optimal performance|driving significant business value/i.test(JSON.stringify(hum.json.profile)));
+    // Metrics and tech stack preserved verbatim!
+    const text = JSON.stringify(hum.json.profile);
+    assert.ok(text.includes('42%'));
+    assert.ok(text.includes('$180k/year'));
+    assert.ok(text.includes('Terraform'));
+    assert.ok(text.includes('AWS EKS'));
+
+    // Auto-humanize during /api/cv/generate when humanize: true
+    const gen = await srv.req('POST', '/api/cv/generate', {
+      jobDescription: SAMPLE_JD,
+      useAi: false,
+      humanize: true,
+      variants: [{ strategy: 'ats-balanced', theme: 'engineeringresumes', name: 'Humanized CV' }],
+    });
+    assert.equal(gen.status, 201);
+    const vText = JSON.stringify(gen.json.variants[0].profile);
+    assert.ok(!/spearheaded|leveraged|cutting-edge/i.test(vText));
+    assert.ok(gen.json.variants[0].atsReport.humanScore >= 85);
+  } finally {
+    await srv.close();
+  }
+});

@@ -563,6 +563,24 @@ function renderLandmineReport(container, res, mode) {
   });
 }
 
+function renderHumanizeReport(container, res) {
+  container.classList.remove('hidden');
+  const badgeCls = res.afterHumanScore >= 85 ? 'badge-green' : res.afterHumanScore >= 65 ? 'badge-amber' : 'badge-red';
+  container.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+      <strong>Humanizer Complete (${esc(res.provider || 'humanizer')})</strong>
+      <span class="badge ${badgeCls}">Human Score: ${res.beforeHumanScore} → ${res.afterHumanScore}/100</span>
+    </div>
+    ${res.changes.length
+      ? res.changes.slice(0, 10).map((c) => `
+          <div class="landmine-card medium" style="margin-bottom:6px;">
+            <small class="hint" style="margin:0;"><strong>${esc(c.field)}</strong>${c.flags?.length ? ` · cut: ${esc(c.flags.join(', '))}` : ''}</small>
+            <div style="text-decoration:line-through;color:var(--muted);font-size:11.5px;margin-top:2px;">${esc(c.before)}</div>
+            <div style="color:var(--green);font-weight:600;font-size:12px;margin-top:2px;">→ ${esc(c.after)}</div>
+          </div>`).join('')
+      : '<div>Already sounds natural and direct — no AI clichés found!</div>'}`;
+}
+
 async function openShareCardModal(profile, jobDescription, variantId = null) {
   let svgUrl = null;
   if (variantId) {
@@ -2022,6 +2040,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           pageSize: $('stPageSize').value,
           boldMatchedKeywords: $('stBoldKw').checked,
           useAi: $('stUseAi').checked,
+          humanize: $('stHumanize').checked,
           applicationId: $('studioAppLink').value || null,
           variants: checked,
         }),
@@ -2081,6 +2100,28 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
   });
   $('btnRefreshOfferBrief').onclick = () => loadInsights();
+  $('btnEdHumanize').onclick = async () => {
+    if (!state.activeVariant) return;
+    const btn = $('btnEdHumanize');
+    btn.disabled = true; btn.textContent = 'Humanizing…';
+    try {
+      const res = await api('/api/cv/humanize', {
+        method: 'POST',
+        body: JSON.stringify({ profile: collectEditorProfile(), useAi: $('stUseAi').checked }),
+      });
+      state.activeVariant.profile = res.profile;
+      $('edPSummary').value = res.profile.summary || '';
+      $('edExpEditor').innerHTML = '';
+      (res.profile.experience || []).forEach((e) => renderRepeatItem($('edExpEditor'), 'exp', e));
+      $('edProjEditor').innerHTML = '';
+      (res.profile.projects || []).forEach((p) => renderRepeatItem($('edProjEditor'), 'proj', p));
+      renderHumanizeReport($('edLandminesBox'), res);
+      scheduleLivePreview();
+      toast(`Humanized! Score ${res.beforeHumanScore} → ${res.afterHumanScore}/100 (${res.changes.length} edit(s)) — click Save Variant to keep.`);
+    } finally {
+      btn.disabled = false; btn.textContent = 'Humanize';
+    }
+  };
   $('btnEdLandmines').onclick = async () => {
     if (!state.activeVariant) return;
     const mode = $('edAuditMode').value;
@@ -2112,6 +2153,26 @@ document.addEventListener('DOMContentLoaded', async () => {
   };
 
   // Direct Master Profile Landmine Audit controls (Tab 1 — no variant required!)
+  $('btnMpHumanize').onclick = async () => {
+    const profile = collectMasterForm();
+    if (!profile.name && !(profile.experience || []).length && !profile.summary) {
+      toast('Upload a CV or enter details first (or click Load Sample).', true);
+      return;
+    }
+    const btn = $('btnMpHumanize');
+    btn.disabled = true; btn.textContent = 'Humanizing…';
+    try {
+      const res = await api('/api/cv/humanize', {
+        method: 'POST',
+        body: JSON.stringify({ profile, useAi: $('stUseAi').checked }),
+      });
+      populateMasterForm(res.profile);
+      renderHumanizeReport($('mpLandminesBox'), res);
+      toast(`Humanized! Score ${res.beforeHumanScore} → ${res.afterHumanScore}/100 (${res.changes.length} edit(s)) — click Save Master to keep.`);
+    } finally {
+      btn.disabled = false; btn.textContent = 'Humanize CV';
+    }
+  };
   $('btnMpLandmines').onclick = async () => {
     const profile = collectMasterForm();
     if (!profile.name && !(profile.experience || []).length && !(profile.skills || []).length) {
