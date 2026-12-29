@@ -1546,6 +1546,7 @@ function populateMasterForm(data = {}) {
   (data.social_links || []).forEach((s) => renderRepeatItem($('mpSocialList'), 'social', s));
   $('mpSummary').value = data.summary || '';
   $('mpSkills').value = skillsArrayToText(data.skills);
+  renderSkillChips();
   $('mpCerts').value = (data.certifications || []).join('\n');
 
   $('mpExpList').innerHTML = '';
@@ -2232,6 +2233,40 @@ document.addEventListener('DOMContentLoaded', async () => {
       ${res.redFlags.length ? `<div style="margin-top:6px;"><strong>Notes:</strong> ${res.redFlags.map((f) => esc(f)).join(' · ')}</div>` : ''}`;
   };
 
+  $('btnQuickGenerate').onclick = async () => {
+    const data = collectMasterForm();
+    if (!data.name) { toast('Add your Full Name in Master Profile first!', true); return; }
+    const btn = $('btnQuickGenerate');
+    btn.disabled = true; btn.textContent = 'Generating…';
+    try {
+      await api('/api/profile/master', { method: 'PUT', body: JSON.stringify({ data }) });
+      const res = await api('/api/cv/generate', {
+        method: 'POST',
+        body: JSON.stringify({
+          profile: data,
+          jobDescription: $('stJd').value,
+          targetRole: $('stTargetRole').value.trim(),
+          extraSkillsText: $('stExtraSkills').value.trim(),
+          pageSize: $('stPageSize').value,
+          boldMatchedKeywords: true,
+          useAi: $('stUseAi').checked,
+          humanize: true,
+          applicationId: $('studioAppLink').value || null,
+          variants: [{ strategy: 'ats-balanced', theme: 'engineeringresumes', name: 'Best Match (Humanized ATS)' }],
+        }),
+      });
+      await loadStudio();
+      if (res.variants && res.variants[0]) {
+        await openVariantEditor(res.variants[0].id);
+        switchStudioTab('editor');
+      } else {
+        switchStudioTab('variants');
+      }
+      toast('Generated Best Match humanized ATS CV — ready to review & export!');
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; btn.textContent = 'Quick Generate (Best Match)'; }
+  };
+
   $('btnGenerateVariants').onclick = async () => {
     const data = collectMasterForm();
     if (!data.name) { toast('Add your Full Name in Master Profile first!', true); return; }
@@ -2786,6 +2821,38 @@ document.addEventListener('DOMContentLoaded', async () => {
     toast('Layout reset to defaults (Portals first, Dashboard + Applied + CV Studio at end)');
   };
 
+  // Interactive skill tag chips synced bidirectionally with #mpSkills
+  const addSkillFromInput = () => {
+    const raw = ($('skillTagInput')?.value || '').trim();
+    if (!raw) return;
+    const cat = $('skillTagCat')?.value || 'Core Skills';
+    const itemsToAdd = raw.split(/[,;]+/).map((s) => s.trim()).filter(Boolean);
+    if (!itemsToAdd.length) return;
+    const groups = textToSkillsArray($('mpSkills').value);
+    let grp = groups.find((g) => g.label.toLowerCase() === cat.toLowerCase());
+    if (!grp) { grp = { label: cat, details: '' }; groups.push(grp); }
+    const existing = grp.details ? grp.details.split(',').map((s) => s.trim()).filter(Boolean) : [];
+    const seen = new Set(existing.map((s) => s.toLowerCase()));
+    for (const sk of itemsToAdd) {
+      if (!seen.has(sk.toLowerCase())) {
+        existing.push(sk);
+        seen.add(sk.toLowerCase());
+      }
+    }
+    grp.details = existing.join(', ');
+    $('mpSkills').value = skillsArrayToText(groups);
+    $('skillTagInput').value = '';
+    renderSkillChips();
+    $('studio-generate')?.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  if ($('btnAddSkillTag')) $('btnAddSkillTag').onclick = addSkillFromInput;
+  if ($('skillTagInput')) {
+    $('skillTagInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); addSkillFromInput(); }
+    });
+  }
+  if ($('mpSkills')) $('mpSkills').addEventListener('input', renderSkillChips);
+
   boot();
 });
 
@@ -2868,9 +2935,42 @@ async function runCmdKSearch(q) {
   }
 }
 
+function renderSkillChips() {
+  const wrap = $('skillChips');
+  if (!wrap) return;
+  const groups = textToSkillsArray($('mpSkills')?.value || '');
+  const chips = [];
+  groups.forEach((g, gi) => {
+    g.details.split(',').map((s) => s.trim()).filter(Boolean).forEach((skill, si) => {
+      chips.push(`<span class="skill-chip"><small>${esc(g.label)}:</small> ${esc(skill)} <button type="button" aria-label="Remove ${esc(skill)}" data-rm-sk="${gi}:${si}">&times;</button></span>`);
+    });
+  });
+  wrap.innerHTML = chips.length ? chips.join('') : '<span class="hint">No skills yet — type above and hit Enter.</span>';
+  wrap.querySelectorAll('[data-rm-sk]').forEach((btn) => {
+    btn.onclick = () => {
+      const [gi, si] = btn.dataset.rmSk.split(':').map(Number);
+      const next = textToSkillsArray($('mpSkills').value);
+      if (!next[gi]) return;
+      const list = next[gi].details.split(',').map((s) => s.trim()).filter(Boolean);
+      list.splice(si, 1);
+      if (list.length) next[gi].details = list.join(', ');
+      else next.splice(gi, 1);
+      $('mpSkills').value = skillsArrayToText(next);
+      renderSkillChips();
+      $('studio-generate')?.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+  });
+}
+
 async function boot() {
   applyTheme(localStorage.getItem('hireos_theme') || 'light');
   applyLayoutPrefs();
+  if (
+    'serviceWorker' in navigator &&
+    (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')
+  ) {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }
   try {
     const info = await api('/api/info');
     $('aiBadge').textContent = `AI: ${info.ai.activeProvider}`;

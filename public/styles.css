@@ -886,3 +886,36 @@ body.layout-sidebar .container {
     background: color-mix(in srgb, var(--primary) 12%, transparent);
   }
 }
+
+.skill-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 24px;
+}
+.skill-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--border));
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.skill-chip small {
+  color: var(--muted);
+  font-weight: 500;
+}
+.skill-chip button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 1;
+}
+.skill-chip button:hover { color: var(--red); }
