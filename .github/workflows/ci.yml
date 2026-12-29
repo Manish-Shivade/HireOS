@@ -26,6 +26,9 @@ jobs:
       - name: Security audit (production dependencies)
         run: npm audit --omit=dev --audit-level=high
 
+      - name: Build & minify frontend assets
+        run: npm run build
+
       - name: Syntax check
         run: npm run check
 

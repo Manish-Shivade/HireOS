@@ -113,8 +113,12 @@ function createApp(options = {}) {
       return PKG_VERSION;
     }
   };
-  const stylesHash = fileHash('styles.css');
-  const appHash = fileHash('app.js');
+  const hasMinStyles = fs.existsSync(path.join(publicDir, 'dist', 'styles.min.css'));
+  const hasMinApp = fs.existsSync(path.join(publicDir, 'dist', 'app.min.js'));
+  const stylesAsset = hasMinStyles ? '/dist/styles.min.css' : '/styles.css';
+  const appAsset = hasMinApp ? '/dist/app.min.js' : '/app.js';
+  const stylesHash = fileHash(hasMinStyles ? 'dist/styles.min.css' : 'styles.css');
+  const appHash = fileHash(hasMinApp ? 'dist/app.min.js' : 'app.js');
 
   app.use(createHttpLogger(logger));
   app.use((req, res, next) => {
@@ -471,6 +475,32 @@ function createApp(options = {}) {
     return res.json(store.updateLead(req.params.id, patch));
   });
 
+  app.post('/api/leads/bulk', (req, res) => {
+    const body = req.body || {};
+    const ids = Array.isArray(body.ids) ? [...new Set(body.ids.map(String).filter(Boolean))].slice(0, 200) : [];
+    const action = String(body.action || '');
+    if (!ids.length) return res.status(400).json({ error: 'ids array is required' });
+    if (action === 'status') {
+      const status = String(body.status || '');
+      if (!VALID_LEAD_STATUSES.includes(status)) {
+        return res.status(400).json({ error: `status must be one of: ${VALID_LEAD_STATUSES.join(', ')}` });
+      }
+      let updated = 0;
+      for (const id of ids) {
+        if (store.updateLead(id, { status })) updated += 1;
+      }
+      return res.json({ ok: true, action, updated });
+    }
+    if (action === 'delete') {
+      let deleted = 0;
+      for (const id of ids) {
+        if (store.deleteLead(id)) deleted += 1;
+      }
+      return res.json({ ok: true, action, deleted });
+    }
+    return res.status(400).json({ error: 'action must be "status" or "delete"' });
+  });
+
   app.delete('/api/leads/:id', (req, res) => {
     if (!store.deleteLead(req.params.id)) return res.status(404).json({ error: 'Lead not found' });
     return res.status(204).send();
@@ -603,6 +633,53 @@ function createApp(options = {}) {
       return res.status(400).json({ error: 'priority must be low, medium, or high' });
     }
     return res.json(store.updateApplication(req.params.id, patch));
+  });
+
+  app.post('/api/applications/bulk', (req, res) => {
+    const body = req.body || {};
+    const ids = Array.isArray(body.ids) ? [...new Set(body.ids.map(String).filter(Boolean))].slice(0, 200) : [];
+    const action = String(body.action || '');
+    if (!ids.length) return res.status(400).json({ error: 'ids array is required' });
+    if (action === 'status') {
+      const status = String(body.status || '');
+      if (!VALID_APP_STATUSES.includes(status)) {
+        return res.status(400).json({ error: `status must be one of: ${VALID_APP_STATUSES.join(', ')}` });
+      }
+      let updated = 0;
+      for (const id of ids) {
+        if (store.updateApplication(id, { status })) updated += 1;
+      }
+      return res.json({ ok: true, action, updated });
+    }
+    if (action === 'delete') {
+      let deleted = 0;
+      for (const id of ids) {
+        if (store.deleteApplication(id)) deleted += 1;
+      }
+      return res.json({ ok: true, action, deleted });
+    }
+    if (action === 'score') {
+      const master = store.getMasterProfile();
+      const masterData = (master && master.data) || {};
+      let scored = 0;
+      for (const id of ids) {
+        const appRec = store.getApplicationById(id);
+        if (!appRec) continue;
+        const ats = analyzeAts(masterData, appRec.jobDescription || appRec.role || '');
+        store.updateApplication(id, {
+          probability: ats.overall_score,
+          scoreBreakdown: ats.sub_scores,
+          matchedKeywords: ats.matched_keywords,
+          missingKeywords: ats.missing_keywords,
+          reasoning: 'Deterministic bulk ATS score against Master Profile',
+          scoredAt: new Date().toISOString(),
+          aiProvider: 'deterministic',
+        });
+        scored += 1;
+      }
+      return res.json({ ok: true, action, scored });
+    }
+    return res.status(400).json({ error: 'action must be "status", "delete", or "score"' });
   });
 
   app.delete('/api/applications/:id', (req, res) => {
@@ -1475,8 +1552,8 @@ function createApp(options = {}) {
     try {
       const raw = fs.readFileSync(path.join(publicDir, 'index.html'), 'utf8');
       const stamped = raw
-        .replace(/\/styles\.css(?:\?v=[^"']*)?/g, `/styles.css?v=${stylesHash}`)
-        .replace(/\/app\.js(?:\?v=[^"']*)?/g, `/app.js?v=${appHash}`);
+        .replace(/\/styles\.css(?:\?v=[^"']*)?/g, `${stylesAsset}?v=${stylesHash}`)
+        .replace(/\/app\.js(?:\?v=[^"']*)?/g, `${appAsset}?v=${appHash}`);
       return res.type('html').send(stamped);
     } catch {
       return res.sendFile(path.join(publicDir, 'index.html'));

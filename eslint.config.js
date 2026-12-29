@@ -5,11 +5,11 @@ const globals = require('globals');
 
 module.exports = [
   {
-    ignores: ['node_modules/**', 'data/**', 'coverage/**', '*.min.js'],
+    ignores: ['node_modules/**', 'data/**', 'coverage/**', 'public/dist/**', '*.min.js'],
   },
   js.configs.recommended,
   {
-    files: ['server.js', 'lib/**/*.js', 'tests/**/*.js', 'eslint.config.js'],
+    files: ['server.js', 'scripts/**/*.js', 'lib/**/*.js', 'tests/**/*.js', 'eslint.config.js'],
     languageOptions: {
       ecmaVersion: 2023,
       sourceType: 'commonjs',

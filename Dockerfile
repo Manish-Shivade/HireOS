@@ -1,6 +1,12 @@
-FROM node:22-alpine
+FROM node:22-alpine AS builder
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci
+COPY scripts ./scripts
+COPY public ./public
+RUN npm run build
 
-# Install dependencies as root, then drop privileges for everything else
+FROM node:22-alpine
 WORKDIR /app
 
 COPY package*.json ./
@@ -9,6 +15,7 @@ RUN npm ci --omit=dev && npm cache clean --force
 COPY server.js ./
 COPY lib ./lib
 COPY public ./public
+COPY --from=builder /app/public/dist ./public/dist
 
 # Persistent SQLite directory owned by the unprivileged node user
 RUN mkdir -p /app/data && chown -R node:node /app

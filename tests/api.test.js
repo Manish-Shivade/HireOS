@@ -609,12 +609,12 @@ test('forensic Landmine Audit v2: duplicate metrics, orphaned buzzwords, inflate
     assert.equal(directSheet.status, 200);
     assert.ok(directSheet.text.includes('5-Minute Screening Guide'));
 
-    // Index serves Cache-Control: no-store and content-hashed versioned assets
+    // Index serves Cache-Control: no-store and content-hashed versioned assets (minified dist when built)
     const indexRes = await srv.req('GET', '/');
     assert.equal(indexRes.status, 200);
     assert.equal(indexRes.headers.get('cache-control'), 'no-store');
-    assert.match(indexRes.text, /\/app\.js\?v=[a-f0-9]+/);
-    assert.match(indexRes.text, /\/styles\.css\?v=[a-f0-9]+/);
+    assert.match(indexRes.text, /\/(?:dist\/app\.min\.js|app\.js)\?v=[a-f0-9]+/);
+    assert.match(indexRes.text, /\/(?:dist\/styles\.min\.css|styles\.css)\?v=[a-f0-9]+/);
     assert.ok(indexRes.text.includes('btnMpLandmines'));
 
     const sheetMd = await srv.req('GET', `/api/cv/variants/${vid}/defense-sheet?format=md&mode=interviewer&useAi=false`);
@@ -880,6 +880,46 @@ test('P0 reliability: /live, /ready, /health DB check, global /api/search, and v
     const customReqId = 'test-trace-12345';
     const echoRes = await srv.req('GET', '/api/info', undefined, { 'X-Request-Id': customReqId });
     assert.equal(echoRes.headers.get('x-request-id'), customReqId);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('power-user bulk actions for applications and leads', async () => {
+  const srv = await startTestServer();
+  try {
+    await srv.req('PUT', '/api/profile/master', { data: SAMPLE_PROFILE });
+    const l1 = await srv.req('POST', '/api/leads', { company: 'BulkA', role: 'SRE' });
+    const l2 = await srv.req('POST', '/api/leads', { company: 'BulkB', role: 'DevOps' });
+
+    const badLeadBulk = await srv.req('POST', '/api/leads/bulk', { ids: [l1.json.id], action: 'status', status: 'bogus' });
+    assert.equal(badLeadBulk.status, 400);
+
+    const updLeads = await srv.req('POST', '/api/leads/bulk', { ids: [l1.json.id, l2.json.id], action: 'status', status: 'saved' });
+    assert.equal(updLeads.status, 200);
+    assert.equal(updLeads.json.updated, 2);
+
+    const delLeads = await srv.req('POST', '/api/leads/bulk', { ids: [l1.json.id, l2.json.id], action: 'delete' });
+    assert.equal(delLeads.status, 200);
+    assert.equal(delLeads.json.deleted, 2);
+
+    const a1 = await srv.req('POST', '/api/applications', { company: 'AppA', role: 'Senior SRE', jobDescription: SAMPLE_JD });
+    const a2 = await srv.req('POST', '/api/applications', { company: 'AppB', role: 'Platform Engineer', jobDescription: SAMPLE_JD });
+
+    const badAppBulk = await srv.req('POST', '/api/applications/bulk', { ids: [a1.json.id], action: 'nope' });
+    assert.equal(badAppBulk.status, 400);
+
+    const scoreApps = await srv.req('POST', '/api/applications/bulk', { ids: [a1.json.id, a2.json.id], action: 'score' });
+    assert.equal(scoreApps.status, 200);
+    assert.equal(scoreApps.json.scored, 2);
+
+    const updApps = await srv.req('POST', '/api/applications/bulk', { ids: [a1.json.id, a2.json.id], action: 'status', status: 'screening' });
+    assert.equal(updApps.status, 200);
+    assert.equal(updApps.json.updated, 2);
+
+    const delApps = await srv.req('POST', '/api/applications/bulk', { ids: [a1.json.id, a2.json.id], action: 'delete' });
+    assert.equal(delApps.status, 200);
+    assert.equal(delApps.json.deleted, 2);
   } finally {
     await srv.close();
   }

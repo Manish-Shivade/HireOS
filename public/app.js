@@ -8,6 +8,9 @@ const state = {
   strategies: [],
   applications: [],
   leads: [],
+  selectedApps: new Set(),
+  selectedLeads: new Set(),
+  _gChordAt: 0,
   contacts: [],
   variants: [],
   portals: [],
@@ -914,11 +917,28 @@ async function loadPipeline() {
 function renderPipeline() {
   const el = $('pipelineContainer');
   if (state.pipeMode === 'table') {
-    if (!state.applications.length) { el.innerHTML = '<div class="card empty-state">No applications yet. Click <strong>+ Add Job</strong> to start tracking.</div>'; return; }
-    el.innerHTML = `<div class="card"><table>
-      <thead><tr><th>Role</th><th>Company</th><th>Status</th><th>Match</th><th>Work Mode</th><th>Salary</th><th>Applied</th></tr></thead>
+    if (!state.applications.length) {
+      state.selectedApps.clear();
+      el.innerHTML = '<div class="card empty-state">No applications yet. Click <strong>+ Add Job</strong> to start tracking.</div>';
+      return;
+    }
+    const visibleIds = new Set(state.applications.map((a) => a.id));
+    for (const id of [...state.selectedApps]) if (!visibleIds.has(id)) state.selectedApps.delete(id);
+    const selCount = state.selectedApps.size;
+    const allChecked = selCount > 0 && selCount === state.applications.length;
+    const bulkBar = selCount ? `<div class="bulk-bar">
+      <span class="bulk-count">${selCount} selected</span>
+      <select id="bulkAppStatus">${APP_STATUSES.map((s) => `<option value="${s}">${s}</option>`).join('')}</select>
+      <button type="button" class="btn btn-sm btn-secondary" id="btnBulkAppStatus">Set Status</button>
+      <button type="button" class="btn btn-sm btn-secondary" id="btnBulkAppScore">Score Selected</button>
+      <button type="button" class="btn btn-sm btn-danger" id="btnBulkAppDelete">Delete</button>
+      <button type="button" class="btn btn-sm btn-ghost" id="btnBulkAppClear">Clear</button>
+    </div>` : '';
+    el.innerHTML = `${bulkBar}<div class="card"><table>
+      <thead><tr><th style="width:32px;"><input type="checkbox" class="row-check" id="checkAllApps" aria-label="Select all applications" ${allChecked ? 'checked' : ''} /></th><th>Role</th><th>Company</th><th>Status</th><th>Match</th><th>Work Mode</th><th>Salary</th><th>Applied</th></tr></thead>
       <tbody>${state.applications.map((a) => `
         <tr class="clickable" data-open-app="${a.id}">
+          <td data-stop-row><input type="checkbox" class="row-check" data-sel-app="${a.id}" aria-label="Select ${esc(a.role)}" ${state.selectedApps.has(a.id) ? 'checked' : ''} /></td>
           <td><strong>${esc(a.role)}</strong></td>
           <td>${esc(a.company)}</td>
           <td><span class="badge">${esc(a.status)}</span>${a.driftSeverity && a.driftSeverity !== 'none' ? ` <span class="badge ${a.driftSeverity === 'high' ? 'badge-red' : 'badge-amber'}">Drift</span>` : ''}</td>
@@ -928,7 +948,61 @@ function renderPipeline() {
           <td>${fmtDate(a.dateApplied)}</td>
         </tr>`).join('')}
       </tbody></table></div>`;
+    el.querySelectorAll('[data-stop-row]').forEach((td) => td.onclick = (e) => e.stopPropagation());
     el.querySelectorAll('[data-open-app]').forEach((r) => r.onclick = () => openAppDrawer(r.dataset.openApp));
+    const checkAll = $('checkAllApps');
+    if (checkAll) {
+      checkAll.onchange = () => {
+        if (checkAll.checked) state.applications.forEach((a) => state.selectedApps.add(a.id));
+        else state.selectedApps.clear();
+        renderPipeline();
+      };
+    }
+    el.querySelectorAll('[data-sel-app]').forEach((cb) => {
+      cb.onchange = () => {
+        if (cb.checked) state.selectedApps.add(cb.dataset.selApp);
+        else state.selectedApps.delete(cb.dataset.selApp);
+        renderPipeline();
+      };
+    });
+    if (selCount) {
+      $('btnBulkAppClear').onclick = () => { state.selectedApps.clear(); renderPipeline(); };
+      $('btnBulkAppStatus').onclick = async () => {
+        const status = $('bulkAppStatus').value;
+        try {
+          const res = await api('/api/applications/bulk', {
+            method: 'POST',
+            body: JSON.stringify({ ids: [...state.selectedApps], action: 'status', status }),
+          });
+          toast(`Updated ${res.updated} application(s) to "${status}"`);
+          state.selectedApps.clear();
+          loadPipeline();
+        } catch (err) { toast(err.message, true); }
+      };
+      $('btnBulkAppScore').onclick = async () => {
+        try {
+          const res = await api('/api/applications/bulk', {
+            method: 'POST',
+            body: JSON.stringify({ ids: [...state.selectedApps], action: 'score' }),
+          });
+          toast(`Scored ${res.scored} application(s) against Master Profile`);
+          state.selectedApps.clear();
+          loadPipeline();
+        } catch (err) { toast(err.message, true); }
+      };
+      $('btnBulkAppDelete').onclick = async () => {
+        if (!confirm(`Delete ${selCount} selected application(s)?`)) return;
+        try {
+          const res = await api('/api/applications/bulk', {
+            method: 'POST',
+            body: JSON.stringify({ ids: [...state.selectedApps], action: 'delete' }),
+          });
+          toast(`Deleted ${res.deleted} application(s)`);
+          state.selectedApps.clear();
+          loadPipeline();
+        } catch (err) { toast(err.message, true); }
+      };
+    }
     return;
   }
 
@@ -1251,10 +1325,27 @@ async function loadLeads() {
   const { leads } = await api(`/api/leads${q ? `?q=${encodeURIComponent(q)}` : ''}`);
   state.leads = leads;
   const el = $('leadsList');
-  if (!leads.length) { el.innerHTML = '<p class="empty-state">No leads saved yet. Add a lead or import a job URL.</p>'; return; }
-  el.innerHTML = `<table>
-    <thead><tr><th>Role</th><th>Company</th><th>Source</th><th>Mode / Comp</th><th>Status</th><th>Red Flags</th><th>Actions</th></tr></thead>
+  if (!leads.length) {
+    state.selectedLeads.clear();
+    el.innerHTML = '<p class="empty-state">No leads saved yet. Add a lead or import a job URL.</p>';
+    return;
+  }
+  const visibleIds = new Set(leads.map((l) => l.id));
+  for (const id of [...state.selectedLeads]) if (!visibleIds.has(id)) state.selectedLeads.delete(id);
+  const selCount = state.selectedLeads.size;
+  const allChecked = selCount > 0 && selCount === leads.length;
+  const LEAD_STATUSES = ['considering', 'saved', 'applied', 'archived'];
+  const bulkBar = selCount ? `<div class="bulk-bar">
+    <span class="bulk-count">${selCount} selected</span>
+    <select id="bulkLeadStatus">${LEAD_STATUSES.map((s) => `<option value="${s}">${s}</option>`).join('')}</select>
+    <button type="button" class="btn btn-sm btn-secondary" id="btnBulkLeadStatus">Set Status</button>
+    <button type="button" class="btn btn-sm btn-danger" id="btnBulkLeadDelete">Delete</button>
+    <button type="button" class="btn btn-sm btn-ghost" id="btnBulkLeadClear">Clear</button>
+  </div>` : '';
+  el.innerHTML = `${bulkBar}<table>
+    <thead><tr><th style="width:32px;"><input type="checkbox" class="row-check" id="checkAllLeads" aria-label="Select all leads" ${allChecked ? 'checked' : ''} /></th><th>Role</th><th>Company</th><th>Source</th><th>Mode / Comp</th><th>Status</th><th>Red Flags</th><th>Actions</th></tr></thead>
     <tbody>${leads.map((l) => `<tr>
+      <td><input type="checkbox" class="row-check" data-sel-lead="${l.id}" aria-label="Select ${esc(l.role)}" ${state.selectedLeads.has(l.id) ? 'checked' : ''} /></td>
       <td><strong>${esc(l.role)}</strong></td>
       <td>${esc(l.company)}</td>
       <td>${esc(l.source || '—')}</td>
@@ -1267,6 +1358,49 @@ async function loadLeads() {
         <button class="btn btn-sm btn-danger" data-del-lead="${l.id}">×</button>
       </td>
     </tr>`).join('')}</tbody></table>`;
+
+  const checkAllLeads = $('checkAllLeads');
+  if (checkAllLeads) {
+    checkAllLeads.onchange = () => {
+      if (checkAllLeads.checked) state.leads.forEach((l) => state.selectedLeads.add(l.id));
+      else state.selectedLeads.clear();
+      loadLeads();
+    };
+  }
+  el.querySelectorAll('[data-sel-lead]').forEach((cb) => {
+    cb.onchange = () => {
+      if (cb.checked) state.selectedLeads.add(cb.dataset.selLead);
+      else state.selectedLeads.delete(cb.dataset.selLead);
+      loadLeads();
+    };
+  });
+  if (selCount) {
+    $('btnBulkLeadClear').onclick = () => { state.selectedLeads.clear(); loadLeads(); };
+    $('btnBulkLeadStatus').onclick = async () => {
+      const status = $('bulkLeadStatus').value;
+      try {
+        const res = await api('/api/leads/bulk', {
+          method: 'POST',
+          body: JSON.stringify({ ids: [...state.selectedLeads], action: 'status', status }),
+        });
+        toast(`Updated ${res.updated} lead(s) to "${status}"`);
+        state.selectedLeads.clear();
+        loadLeads();
+      } catch (err) { toast(err.message, true); }
+    };
+    $('btnBulkLeadDelete').onclick = async () => {
+      if (!confirm(`Delete ${selCount} selected lead(s)?`)) return;
+      try {
+        const res = await api('/api/leads/bulk', {
+          method: 'POST',
+          body: JSON.stringify({ ids: [...state.selectedLeads], action: 'delete' }),
+        });
+        toast(`Deleted ${res.deleted} lead(s)`);
+        state.selectedLeads.clear();
+        loadLeads();
+      } catch (err) { toast(err.message, true); }
+    };
+  }
 
   el.querySelectorAll('[data-apply-lead]').forEach((b) => b.onclick = async () => {
     try {
@@ -2318,15 +2452,68 @@ document.addEventListener('DOMContentLoaded', async () => {
     const q = e.target.value.trim();
     state._cmdkT = setTimeout(() => runCmdKSearch(q), 180);
   });
+  function openShortcutsModal() {
+    const shortcuts = [
+      ['Cmd / Ctrl + K', 'Global search palette'],
+      ['?', 'Open this shortcuts sheet'],
+      ['n', 'Add new job / application'],
+      ['Esc', 'Close modals, drawers & search'],
+      ['g then o', 'Go to Portals & ATS Radar'],
+      ['g then d', 'Go to Dashboard'],
+      ['g then p', 'Go to Applied (Pipeline)'],
+      ['g then l', 'Go to Leads'],
+      ['g then c', 'Go to CV Studio'],
+      ['g then i', 'Go to Insights'],
+      ['g then t', 'Go to Contacts'],
+      ['g then g', 'Go to Guide'],
+      ['g then s', 'Go to Settings'],
+    ];
+    openModal('Keyboard Shortcuts', `<div class="shortcut-grid">${shortcuts.map(([k, desc]) =>
+      `<div class="shortcut-row"><span>${esc(desc)}</span><kbd>${esc(k)}</kbd></div>`
+    ).join('')}</div>`);
+  }
+  const btnShortcuts = $('btnShortcuts');
+  if (btnShortcuts) btnShortcuts.onclick = openShortcutsModal;
+
+  const G_SHORTCUT_VIEWS = {
+    d: 'dashboard', o: 'portals', p: 'pipeline', l: 'leads',
+    c: 'studio', i: 'insights', t: 'contacts', g: 'guide', s: 'settings',
+  };
   document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       openCmdK();
-    } else if (e.key === 'Escape') {
+      return;
+    }
+    if (e.key === 'Escape') {
       $('cmdKBackdrop').classList.add('hidden');
       $('modalBackdrop').classList.add('hidden');
       $('drawer').classList.add('hidden');
       $('filterDrawer').classList.add('hidden');
+      state._gChordAt = 0;
+      return;
+    }
+    const target = e.target;
+    const isTyping = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
+    if (isTyping || e.metaKey || e.ctrlKey || e.altKey) return;
+
+    const key = e.key.toLowerCase();
+    if (state._gChordAt && Date.now() - state._gChordAt < 1000 && G_SHORTCUT_VIEWS[key]) {
+      e.preventDefault();
+      state._gChordAt = 0;
+      switchView(G_SHORTCUT_VIEWS[key]);
+      return;
+    }
+    if (key === 'g') {
+      state._gChordAt = Date.now();
+    } else if (key === 'n') {
+      e.preventDefault();
+      openAddJobModal(false);
+    } else if (e.key === '?') {
+      e.preventDefault();
+      openShortcutsModal();
+    } else {
+      state._gChordAt = 0;
     }
   });
 
