@@ -540,7 +540,7 @@ function renderPipeline() {
         <tr class="clickable" data-open-app="${a.id}">
           <td><strong>${esc(a.role)}</strong></td>
           <td>${esc(a.company)}</td>
-          <td><span class="badge">${esc(a.status)}</span></td>
+          <td><span class="badge">${esc(a.status)}</span>${a.driftSeverity && a.driftSeverity !== 'none' ? ` <span class="badge ${a.driftSeverity === 'high' ? 'badge-red' : 'badge-amber'}">Drift</span>` : ''}</td>
           <td>${scoreBadge(a.probability)}</td>
           <td>${esc(a.workMode || '—')}</td>
           <td>${esc(a.salaryRange || '—')}</td>
@@ -559,7 +559,7 @@ function renderPipeline() {
         <div class="kanban-card" data-open-app="${a.id}">
           <h4>${esc(a.role)}</h4>
           <div class="company">${esc(a.company)}${a.workMode ? ` · ${esc(a.workMode)}` : ''}</div>
-          <div class="btn-row">${scoreBadge(a.probability)}${a.linkedVariantId ? '<span class="badge badge-green">CV linked</span>' : ''}</div>
+          <div class="btn-row">${scoreBadge(a.probability)}${a.linkedVariantId ? '<span class="badge badge-green">CV linked</span>' : ''}${a.driftSeverity && a.driftSeverity !== 'none' ? `<span class="badge ${a.driftSeverity === 'high' ? 'badge-red' : 'badge-amber'}">Drift</span>` : ''}</div>
         </div>`).join('') || '<small class="hint">Empty</small>'}
     </div>`;
   }).join('')}</div>`;
@@ -619,6 +619,12 @@ async function openAppDrawer(id) {
         <span class="badge ${driftData.drift.severity === 'high' ? 'badge-red' : driftData.drift.severity === 'low' ? 'badge-amber' : 'badge-green'}">${esc(driftData.drift.severity)}</span>
       </div>
       ${driftData.drift.flags.length ? `<div class="warning-box">${driftData.drift.flags.map((f) => `<div>• ${esc(f)}</div>`).join('')}</div>` : ''}
+      <div class="field" style="margin-bottom:8px;">
+        <div class="btn-row">
+          <input id="dwDriftNotes" style="flex:1;" placeholder="Paste messy recruiter/interview notes to auto-detect drift…" />
+          <button class="btn btn-sm btn-secondary" id="dwParseDrift">Auto-Detect</button>
+        </div>
+      </div>
       <div class="grid-2">
         <input id="dwActTitle" placeholder="Actual title mentioned" value="${esc(reality.actualTitle || '')}" />
         <input id="dwActSal" placeholder="Actual salary mentioned" value="${esc(reality.actualSalaryRange || '')}" />
@@ -666,6 +672,14 @@ async function openAppDrawer(id) {
     });
     toast('Role-drift reality check saved');
     openAppDrawer(id);
+  };
+  $('dwParseDrift').onclick = async () => {
+    const notes = $('dwDriftNotes').value.trim();
+    if (!notes) { toast('Paste call notes first', true); return; }
+    const res = await api(`/api/applications/${id}/drift/parse`, { method: 'POST', body: JSON.stringify({ notes }) });
+    toast(res.drift.flags.length ? `Detected ${res.drift.flags.length} role-drift signal(s)!` : 'No drift detected — saved notes.');
+    openAppDrawer(id);
+    loadPipeline();
   };
   $('dwLogAutopsy').onclick = () => openAutopsyModal(id, a.company);
   $('dwRescore').onclick = async () => {
@@ -750,16 +764,17 @@ async function loadInsights() {
   ]);
 
   $('roiBox').innerHTML = `
-    <div class="insights-box">${(roi.insights || []).map((i) => `<div>• ${esc(i)}</div>`).join('')}</div>
+    ${roi.lowSample ? `<div class="warning-box"><strong>Low Sample Guardrail:</strong> ${esc(roi.confidenceNote)}</div>` : `<div class="insights-box">${(roi.insights || []).map((i) => `<div>• ${esc(i)}</div>`).join('')}</div>`}
     <p class="hint"><strong>Total logged effort:</strong> ${roi.totalHoursSpent} hrs across ${roi.totalApplications} application(s)</p>
     <h4 style="margin:8px 0 4px;font-size:12.5px;">By Source</h4>
-    ${roi.bySource.length ? `<table><thead><tr><th>Source</th><th>Apps</th><th>Hrs</th><th>Callback</th><th>/Hr</th></tr></thead><tbody>${roi.bySource.map((r) => `<tr><td>${esc(r.key)}</td><td>${r.applied}</td><td>${r.hours}</td><td>${r.callbackRatePct}%</td><td>${r.callbacksPerHour}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No data yet.</p>'}
+    ${roi.bySource.length ? `<table><thead><tr><th>Source</th><th>Apps</th><th>Hrs</th><th>Callback</th><th>/Hr</th></tr></thead><tbody>${roi.bySource.map((r) => `<tr><td>${esc(r.key)}${r.lowSample ? ' <small class="hint">(n&lt;30)</small>' : ''}</td><td>${r.applied}</td><td>${r.hours}</td><td>${r.callbackRatePct}%</td><td>${r.callbacksPerHour}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No data yet.</p>'}
     <h4 style="margin:10px 0 4px;font-size:12.5px;">By CV Theme</h4>
     ${roi.byTheme.length ? `<table><thead><tr><th>Theme</th><th>Apps</th><th>Callback</th><th>Offers</th></tr></thead><tbody>${roi.byTheme.map((r) => `<tr><td><code>${esc(r.key)}</code></td><td>${r.applied}</td><td>${r.callbackRatePct}%</td><td>${r.offerRatePct}%</td></tr>`).join('')}</tbody></table>` : '<p class="hint">Link CV variants to applications to compare themes.</p>'}`;
 
   $('ghostBox').innerHTML = `
+    <div class="hint" style="margin-bottom:6px;">${esc(ghost.sampleCaveat || '')}</div>
     <h4 style="margin:0 0 4px;font-size:12.5px;">By Company</h4>
-    ${ghost.byCompany.length ? `<table><thead><tr><th>Company</th><th>Total</th><th>Ghost %</th><th>Avg Reply</th></tr></thead><tbody>${ghost.byCompany.map((r) => `<tr><td>${esc(r.key)}</td><td>${r.total}</td><td><span class="badge ${r.ghostRatePct >= 50 ? 'badge-red' : r.ghostRatePct > 0 ? 'badge-amber' : 'badge-green'}">${r.ghostRatePct}%</span></td><td>${r.avgResponseDays !== null ? `${r.avgResponseDays}d` : '—'}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No applications tracked yet.</p>'}
+    ${ghost.byCompany.length ? `<table><thead><tr><th>Company</th><th>Total</th><th>Ghost %</th><th>Avg Reply</th></tr></thead><tbody>${ghost.byCompany.map((r) => `<tr><td>${esc(r.key)}${r.lowSample ? ' <small class="hint">(anecdotal)</small>' : ''}</td><td>${r.total}</td><td><span class="badge ${r.ghostRatePct >= 50 ? 'badge-red' : r.ghostRatePct > 0 ? 'badge-amber' : 'badge-green'}">${r.ghostRatePct}%</span></td><td>${r.avgResponseDays !== null ? `${r.avgResponseDays}d` : '—'}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No applications tracked yet.</p>'}
     <h4 style="margin:10px 0 4px;font-size:12.5px;">By Source / ATS</h4>
     ${ghost.bySource.length ? `<table><thead><tr><th>Source</th><th>Total</th><th>Ghost %</th><th>Avg Reply</th></tr></thead><tbody>${ghost.bySource.map((r) => `<tr><td>${esc(r.key)}</td><td>${r.total}</td><td>${r.ghostRatePct}%</td><td>${r.avgResponseDays !== null ? `${r.avgResponseDays}d` : '—'}</td></tr>`).join('')}</tbody></table>` : ''}`;
 
@@ -1657,28 +1672,112 @@ document.addEventListener('DOMContentLoaded', async () => {
   };
 
   $('btnAddAutopsy').onclick = () => openAutopsyModal(null, '');
+  $('btnParseAutopsy').onclick = () => openModal('Paste Raw Interview Notes (1-Click Autopsy)', `
+    <p class="hint">Dump messy notes right after a call (one question or topic per line). HireOS auto-tags topics, flags confidence, and adds them to your Weak-Spot Loop.</p>
+    <div class="field"><label>Company (optional)</label><input id="bpCompany" placeholder="e.g., Stripe" /></div>
+    <div class="field"><label>Raw Interview Notes *</label><textarea id="bpText" rows="6" placeholder="- Blanked on CoreDNS ndots:5 during EKS pod failure question&#10;- Forgot how Terraform state locking avoids concurrent applies&#10;- Stumbled explaining Prometheus PromQL rate() on counters"></textarea></div>
+    <button class="btn btn-primary" id="btnRunBrainDump">Parse &amp; Save Weak Spots</button>
+  `, () => {
+    $('btnRunBrainDump').onclick = async () => {
+      const text = $('bpText').value.trim();
+      if (!text) { toast('Paste your notes first', true); return; }
+      const res = await api('/api/autopsies/parse', {
+        method: 'POST',
+        body: JSON.stringify({ text, company: $('bpCompany').value.trim(), save: true }),
+      });
+      closeModal();
+      toast(`Saved ${res.saved.length} weak-spot drill(s) — auto-injected into future prep kits!`);
+      loadInsights();
+    };
+  });
   $('btnRefreshOfferBrief').onclick = () => loadInsights();
   $('btnEdLandmines').onclick = async () => {
     if (!state.activeVariant) return;
-    const res = await api('/api/cv/landmines', {
-      method: 'POST',
-      body: JSON.stringify({ profile: collectEditorProfile(), jobDescription: state.activeVariant.jobDescription }),
-    });
-    const box = $('edLandminesBox');
-    box.classList.remove('hidden');
-    box.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-        <strong>Interview Landmine Audit: ${esc(res.riskLabel)}</strong>
-        <span class="badge ${res.riskScore >= 60 ? 'badge-red' : res.riskScore >= 25 ? 'badge-amber' : 'badge-green'}">Risk ${res.riskScore}/100</span>
+    const mode = $('edAuditMode').value;
+    const btn = $('btnEdLandmines');
+    btn.disabled = true; btn.textContent = 'Auditing…';
+    try {
+      const res = await api('/api/cv/landmines', {
+        method: 'POST',
+        body: JSON.stringify({
+          profile: collectEditorProfile(),
+          jobDescription: state.activeVariant.jobDescription,
+          mode,
+        }),
+      });
+      const box = $('edLandminesBox');
+      box.classList.remove('hidden');
+      const riskCls = res.overall_bluff_risk === 'Critical' || res.overall_bluff_risk === 'High'
+        ? 'badge-red'
+        : res.overall_bluff_risk === 'Moderate'
+        ? 'badge-amber'
+        : 'badge-green';
+      box.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap;">
+          <strong>${mode === 'interviewer' ? '5-Min Interviewer Screening Guide' : 'Forensic Landmine Audit'}</strong>
+          <div class="btn-row">
+            <span class="badge ${riskCls}">Bluff Risk: ${esc(res.overall_bluff_risk)} (${res.riskScore}/100)</span>
+            <span class="badge">${esc(res.provider || 'audit')}</span>
+          </div>
+        </div>
+        <div class="landmine-exec">${esc(res.executive_summary || '')}</div>
+        ${res.landmines.length ? res.landmines.map((l) => {
+          const lvl = String(l.risk_level || 'High').toLowerCase();
+          const cutText = l.fix_options?.cut_or_downgrade || '';
+          const proofText = l.fix_options?.add_proof_template || '';
+          return `
+            <div class="landmine-card ${esc(lvl)}">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
+                <div><span class="badge ${lvl === 'critical' ? 'badge-red' : lvl === 'high' ? 'badge-amber' : 'badge-blue'}">${esc(l.risk_level)}</span> <strong>#${esc(l.id)} ${esc(l.category)}</strong></div>
+                <small class="hint" style="margin:0;">${esc(l.location || '')}</small>
+              </div>
+              <div><strong>Claim:</strong> ${esc(l.flagged_claim)}</div>
+              <div class="hint" style="margin:3px 0;"><strong>Why it's a trap:</strong> ${esc(l.why_it_is_a_trap)}</div>
+              <div class="landmine-trap"><strong>Trap Question:</strong> ${esc(l.interviewer_trap_question)}</div>
+              ${(l.what_a_good_answer_requires || []).length ? `<details class="landmine-checklist"><summary>What a good answer requires (${l.what_a_good_answer_requires.length})</summary><ul>${l.what_a_good_answer_requires.map((q) => `<li>${esc(q)}</li>`).join('')}</ul></details>` : ''}
+              ${mode === 'candidate' && (cutText || proofText) ? `
+                <div class="fix-grid">
+                  <div class="fix-box">
+                    <strong>Safe Cut / Downgrade</strong>
+                    <div>${esc(cutText)}</div>
+                    <button type="button" class="link-btn copy-fix" data-copy="${esc(cutText)}" style="margin-top:4px;">Copy safe rewrite</button>
+                  </div>
+                  <div class="fix-box">
+                    <strong>Add Proof Template</strong>
+                    <div>${esc(proofText)}</div>
+                    <button type="button" class="link-btn copy-fix" data-copy="${esc(proofText)}" style="margin-top:4px;">Copy template</button>
+                  </div>
+                </div>` : ''}
+            </div>`;
+        }).join('') : '<div>No major landmines detected — every listed skill has backing evidence!</div>'}`;
+      box.querySelectorAll('.copy-fix').forEach((b) => {
+        b.onclick = () => {
+          navigator.clipboard?.writeText(b.dataset.copy).catch(() => {});
+          toast('Copied fix to clipboard — paste into your bullet & save!');
+        };
+      });
+      toast(`Bluff Risk: ${res.overall_bluff_risk} (${res.landmines.length} landmine(s))`);
+    } finally {
+      btn.disabled = false; btn.textContent = 'Landmine Check';
+    }
+  };
+  $('btnEdDefenseSheet').onclick = () => {
+    if (!state.activeVariant) return;
+    const mode = $('edAuditMode').value;
+    const tokQ = state.token ? `&token=${encodeURIComponent(state.token)}` : '';
+    window.open(`/api/cv/variants/${state.activeVariant.id}/defense-sheet?format=html&mode=${mode}${tokQ}`, '_blank');
+  };
+  $('btnEdShareCard').onclick = async () => {
+    if (!state.activeVariant) return;
+    const tokQ = state.token ? `?token=${encodeURIComponent(state.token)}` : '';
+    const svgUrl = `/api/cv/variants/${state.activeVariant.id}/share-card${tokQ}`;
+    openModal('Anonymized Bluff-Risk Share Card', `
+      <p class="hint">Safe for Reddit, Blind, or X — your name, email, phone, and company names are stripped automatically.</p>
+      <img src="${svgUrl}" alt="Anonymized Bluff-Risk Card" style="width:100%;border-radius:10px;border:1px solid var(--border);" />
+      <div class="btn-row" style="margin-top:10px;">
+        <a class="btn btn-sm btn-primary" href="${svgUrl}" download="hireos-bluff-audit.svg">Download SVG Card</a>
       </div>
-      ${res.landmines.length ? res.landmines.slice(0, 8).map((l) => `
-        <div style="padding:5px 0;border-top:1px solid #dbeafe;">
-          <span class="badge ${l.severity === 'high' ? 'badge-red' : 'badge-amber'}">${esc(l.category)}</span>
-          <strong>${esc(l.claim.slice(0, 80))}</strong>
-          <div class="hint" style="margin:2px 0;">${esc(l.why)}</div>
-          <div style="font-size:12px;"><em>Likely probe:</em> ${esc(l.followUpQuestion)}</div>
-        </div>`).join('') : '<div>No major landmines detected — every listed skill has backing evidence!</div>'}`;
-    toast(`Found ${res.landmines.length} interview landmine(s)`);
+    `);
   };
 
   $('btnEdPick').onclick = async () => {

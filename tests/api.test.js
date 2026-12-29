@@ -464,7 +464,7 @@ test('5 unique intelligence features: landmines, autopsy injection, ROI, ghost r
     const land = await srv.req('POST', '/api/cv/landmines', { profile: p, jobDescription: SAMPLE_JD });
     assert.equal(land.status, 200);
     assert.ok(land.json.nakedSkills.includes('Kafka'));
-    assert.ok(land.json.landmines.some((l) => l.category === 'extreme_claim'));
+    assert.ok(land.json.landmines.some((l) => l.category === 'Extreme Claim'));
     assert.ok(land.json.riskScore > 0);
 
     // 2. Interview Autopsy -> auto-injected into next prep kit
@@ -518,6 +518,131 @@ test('5 unique intelligence features: landmines, autopsy injection, ROI, ghost r
     assert.equal(brief.status, 200);
     assert.equal(brief.json.hasLeverage, true);
     assert.equal(brief.json.activeCount, 2);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('forensic Landmine Audit v2: duplicate metrics, orphaned buzzwords, inflated ownership, defense sheet, PII-stripped share card, brain-dump autopsy, drift parse & lowSample guardrails', async () => {
+  const srv = await startTestServer();
+  try {
+    const bluffProfile = {
+      name: 'Private Candidate Name',
+      headline: 'DevOps & SRE Engineer',
+      email: 'private.secret@example.com',
+      phone: '+1 555 867 5309',
+      skills: [
+        { label: 'Cloud', details: 'AWS (Advance), EKS, Terraform' },
+        { label: 'Automation', details: 'Ansible, GitHub Actions, Prometheus, Grafana' },
+      ],
+      experience: [
+        {
+          company: 'SecretLinuxCorp',
+          position: 'Linux Engineer',
+          highlights: [
+            'Trained new hires, improving team productivity by 25% and reducing senior escalations by 20%.',
+            'Performed manual migration from legacy platforms to new WHM/cPanel servers of more than 1000+ sites.',
+          ],
+        },
+        {
+          company: 'SecretCloudCorp',
+          position: 'Cloud Engineer',
+          highlights: [
+            'Wrote onboarding guide, increasing team productivity by 25% and reducing senior engineer intervention by 20%.',
+            'Managed and maintained EKS clusters running containerized microservices.',
+            'Executed scripts for routine checks.',
+          ],
+        },
+      ],
+      projects: [],
+      education: [],
+      certifications: [],
+    };
+    await srv.req('PUT', '/api/profile/master', { data: bluffProfile });
+
+    // Rich forensic Landmine Audit (Candidate Mode)
+    const audit = await srv.req('POST', '/api/cv/landmines', {
+      profile: bluffProfile,
+      jobDescription: SAMPLE_JD,
+      useAi: false,
+      mode: 'candidate',
+    });
+    assert.equal(audit.status, 200);
+    assert.equal(audit.json.overall_bluff_risk, 'High');
+    assert.ok(audit.json.executive_summary.includes('25%'));
+    assert.ok(audit.json.landmines.some((l) => l.category === 'Duplicate Metric' && l.risk_level === 'Critical'));
+    assert.ok(audit.json.landmines.some((l) => l.category === 'Orphaned Buzzword' && l.flagged_claim.includes('Ansible')));
+    assert.ok(audit.json.landmines.some((l) => l.category === 'Inflated Ownership'));
+    assert.ok(audit.json.landmines.some((l) => l.category === 'Unanchored Metric'));
+    assert.ok(audit.json.landmines.every((l) => l.fix_options && l.fix_options.cut_or_downgrade && l.fix_options.add_proof_template));
+
+    // Interviewer mode
+    const intAudit = await srv.req('POST', '/api/cv/landmines', {
+      profile: bluffProfile,
+      useAi: false,
+      mode: 'interviewer',
+    });
+    assert.equal(intAudit.status, 200);
+    assert.equal(intAudit.json.mode, 'interviewer');
+    assert.ok(intAudit.json.executive_summary.includes('5–10 minutes'));
+
+    // Generate a variant to test Defense Sheet + Share Card SVG (no PII!)
+    const gen = await srv.req('POST', '/api/cv/generate', {
+      jobDescription: SAMPLE_JD,
+      useAi: false,
+      variants: [{ strategy: 'ats-balanced', theme: 'engineeringresumes', name: 'Audit Test' }],
+    });
+    const vid = gen.json.variants[0].id;
+
+    const sheetHtml = await srv.req('GET', `/api/cv/variants/${vid}/defense-sheet?format=html&mode=candidate&useAi=false`);
+    assert.equal(sheetHtml.status, 200);
+    assert.ok(sheetHtml.text.includes('Defend Every Line'));
+    assert.ok(sheetHtml.text.includes('Duplicate Metric'));
+
+    const sheetMd = await srv.req('GET', `/api/cv/variants/${vid}/defense-sheet?format=md&mode=interviewer&useAi=false`);
+    assert.equal(sheetMd.status, 200);
+    assert.ok(sheetMd.text.includes('5-Minute Screening Guide'));
+
+    const svg = await srv.req('GET', `/api/cv/variants/${vid}/share-card`);
+    assert.equal(svg.status, 200);
+    assert.ok(svg.headers.get('content-type').includes('image/svg+xml'));
+    assert.ok(!svg.text.includes('Private Candidate Name'));
+    assert.ok(!svg.text.includes('private.secret@example.com'));
+    assert.ok(!svg.text.includes('SecretLinuxCorp'));
+    assert.ok(!svg.text.includes('SecretCloudCorp'));
+
+    // 1-paste Autopsy brain-dump parser
+    const parsedAut = await srv.req('POST', '/api/autopsies/parse', {
+      text: '- Blanked on CoreDNS ndots:5 in EKS pods\n- Forgot Terraform remote state locking strategy',
+      company: 'Acme',
+      save: true,
+      useAi: false,
+    });
+    assert.equal(parsedAut.status, 200);
+    assert.equal(parsedAut.json.saved.length, 2);
+    assert.equal(parsedAut.json.saved[0].topic, 'Kubernetes');
+    assert.equal(parsedAut.json.saved[1].topic, 'Terraform / IaC');
+
+    // Role-Drift messy call-notes auto-extractor
+    const appRes = await srv.req('POST', '/api/applications', {
+      company: 'DriftCo', role: 'Senior SRE', workMode: 'remote', salaryRange: '$180k', jobDescription: SAMPLE_JD,
+    });
+    const driftRes = await srv.req('POST', `/api/applications/${appRes.json.id}/drift/parse`, {
+      notes: 'Hiring manager said role is actually hybrid 3 days a week in office and budget dropped to $145k, feels like a bait and switch.',
+      useAi: false,
+    });
+    assert.equal(driftRes.status, 200);
+    assert.equal(driftRes.json.interviewReality.actualWorkMode, 'hybrid');
+    assert.equal(driftRes.json.drift.severity, 'high');
+
+    // Statistical lowSample guardrails on ROI & Ghost-Rate
+    const roi = await srv.req('GET', '/api/intelligence/roi');
+    assert.equal(roi.json.lowSample, true);
+    assert.ok(roi.json.confidenceNote.includes('Low sample'));
+
+    const ghost = await srv.req('GET', '/api/intelligence/ghost-rates');
+    assert.ok(ghost.json.byCompany[0].lowSample === true);
+    assert.ok(ghost.json.sampleCaveat.includes('Single-user'));
   } finally {
     await srv.close();
   }

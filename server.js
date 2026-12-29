@@ -23,7 +23,12 @@ const { buildPortalSearchUrl, runPortalChatSearch } = require('./lib/portalSearc
 const { parseResumeUpload } = require('./lib/resumeParser');
 const { importJobFromUrl } = require('./lib/jobImporter');
 const {
-  auditCvLandmines,
+  auditCvLandminesSmart,
+  buildDefenseCheatSheetMarkdown,
+  buildDefenseCheatSheetHtml,
+  buildAnonymizedShareCardSvg,
+  parseAutopsyBrainDump,
+  parseRoleDriftNotes,
   computeRoiReport,
   computeGhostRates,
   evaluateRoleDrift,
@@ -445,7 +450,7 @@ function createApp(options = {}) {
       sort: typeof req.query.sort === 'string' ? req.query.sort : undefined,
       limit,
       offset,
-    });
+    }).map((a) => ({ ...a, driftSeverity: evaluateRoleDrift(a).severity }));
     res.json({ applications });
   });
 
@@ -1005,16 +1010,77 @@ function createApp(options = {}) {
   });
 
   // ─── Unique Career Intelligence Endpoints ─────────────
-  app.post('/api/cv/landmines', (req, res) => {
+  app.post('/api/cv/landmines', aiRateLimit, async (req, res) => {
     const body = req.body || {};
     const profile = body.profile ? normalizeProfile(body.profile) : store.getMasterProfile().data;
-    return res.json(auditCvLandmines(profile, body.jobDescription || ''));
+    const mode = body.mode === 'interviewer' ? 'interviewer' : 'candidate';
+    const result = await auditCvLandminesSmart(profile, body.jobDescription || '', {
+      useAi: body.useAi !== false,
+      mode,
+    });
+    return res.json(result);
   });
 
-  app.get('/api/cv/variants/:id/landmines', (req, res) => {
+  app.get('/api/cv/variants/:id/landmines', aiRateLimit, async (req, res) => {
     const v = store.getVariantById(req.params.id);
     if (!v) return res.status(404).json({ error: 'CV variant not found' });
-    return res.json(auditCvLandmines(v.profile, v.jobDescription || ''));
+    const mode = req.query.mode === 'interviewer' ? 'interviewer' : 'candidate';
+    const result = await auditCvLandminesSmart(v.profile, v.jobDescription || '', {
+      useAi: req.query.useAi !== 'false',
+      mode,
+    });
+    return res.json(result);
+  });
+
+  app.get('/api/cv/variants/:id/defense-sheet', aiRateLimit, async (req, res) => {
+    const v = store.getVariantById(req.params.id);
+    if (!v) return res.status(404).json({ error: 'CV variant not found' });
+    const mode = req.query.mode === 'interviewer' ? 'interviewer' : 'candidate';
+    const format = String(req.query.format || 'html').toLowerCase();
+    const audit = await auditCvLandminesSmart(v.profile, v.jobDescription || '', {
+      useAi: req.query.useAi !== 'false',
+      mode,
+    });
+    if (format === 'md' || format === 'markdown') {
+      res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeSlug(v.profile.name)}_${mode}_guide.md"`);
+      return res.send(buildDefenseCheatSheetMarkdown(v.profile, audit));
+    }
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    return res.send(buildDefenseCheatSheetHtml(v.profile, audit));
+  });
+
+  app.post('/api/cv/landmines/share-card', aiRateLimit, async (req, res) => {
+    const body = req.body || {};
+    const profile = body.profile ? normalizeProfile(body.profile) : store.getMasterProfile().data;
+    const audit = body.audit || await auditCvLandminesSmart(profile, body.jobDescription || '', { useAi: false, mode: 'candidate' });
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    return res.send(buildAnonymizedShareCardSvg(profile, audit));
+  });
+
+  app.get('/api/cv/variants/:id/share-card', aiRateLimit, async (req, res) => {
+    const v = store.getVariantById(req.params.id);
+    if (!v) return res.status(404).json({ error: 'CV variant not found' });
+    const audit = await auditCvLandminesSmart(v.profile, v.jobDescription || '', { useAi: false, mode: 'candidate' });
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    return res.send(buildAnonymizedShareCardSvg(v.profile, audit));
+  });
+
+  app.post('/api/autopsies/parse', aiRateLimit, async (req, res) => {
+    const body = req.body || {};
+    const rawText = String(body.text || '').trim();
+    if (!rawText) return res.status(400).json({ error: 'text is required' });
+    const parsed = await parseAutopsyBrainDump(rawText, {
+      company: body.company ? String(body.company).trim() : '',
+      useAi: body.useAi !== false,
+    });
+    const saved = [];
+    if (body.save) {
+      for (const item of parsed) {
+        saved.push(store.createAutopsy({ ...item, applicationId: body.applicationId || null }));
+      }
+    }
+    return res.json({ items: parsed, saved });
   });
 
   app.get('/api/autopsies', (req, res) => {
@@ -1074,6 +1140,25 @@ function createApp(options = {}) {
       applied: { role: rec.role, salaryRange: rec.salaryRange, workMode: rec.workMode },
       interviewReality: rec.interviewReality || null,
       drift: evaluateRoleDrift(rec),
+    });
+  });
+
+  app.post('/api/applications/:id/drift/parse', aiRateLimit, async (req, res) => {
+    const rec = store.getApplicationById(req.params.id);
+    if (!rec) return res.status(404).json({ error: 'Application not found' });
+    const rawNotes = String((req.body && req.body.notes) || '').trim();
+    if (!rawNotes) return res.status(400).json({ error: 'notes text is required' });
+    const parsed = await parseRoleDriftNotes(rawNotes, rec, { useAi: (req.body && req.body.useAi) !== false });
+    const merged = {
+      actualTitle: parsed.actualTitle || (rec.interviewReality && rec.interviewReality.actualTitle) || '',
+      actualSalaryRange: parsed.actualSalaryRange || (rec.interviewReality && rec.interviewReality.actualSalaryRange) || '',
+      actualWorkMode: parsed.actualWorkMode || (rec.interviewReality && rec.interviewReality.actualWorkMode) || '',
+      redFlagNotes: parsed.redFlagNotes || (rec.interviewReality && rec.interviewReality.redFlagNotes) || '',
+    };
+    const updated = store.updateApplication(rec.id, { interviewReality: merged });
+    return res.json({
+      interviewReality: merged,
+      drift: evaluateRoleDrift(updated),
     });
   });
 

@@ -181,7 +181,10 @@
       <div class="card">
         <div class="card-head">
           <h3>Interview Question Autopsy &amp; Weak-Spot Heatmap</h3>
-          <button type="button" class="btn btn-sm btn-primary" id="btnAddAutopsy">+ Log Stumbled Question</button>
+          <div class="btn-row">
+            <button type="button" class="btn btn-sm btn-secondary" id="btnParseAutopsy">Paste Raw Notes</button>
+            <button type="button" class="btn btn-sm btn-primary" id="btnAddAutopsy">+ Log Stumbled Question</button>
+          </div>
         </div>
         <p class="hint">Open weak spots are automatically injected into your next <strong>Interview Prep Kit</strong> until you mark them Mastered.</p>
         <div id="autopsyBox"></div>
@@ -387,7 +390,13 @@
             <div class="card-head">
               <h3>Editing: <span id="edTitle">Variant</span></h3>
               <div class="btn-row">
+                <select id="edAuditMode" style="width:auto;padding:4px 8px;font-size:12px;">
+                  <option value="candidate">Candidate Defense</option>
+                  <option value="interviewer">Interviewer Screen (B2B)</option>
+                </select>
                 <button type="button" class="btn btn-sm btn-secondary" id="btnEdLandmines">Landmine Check</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="btnEdDefenseSheet" title="Printable Defend-Every-Line Cheat Sheet / Screening Guide">Defense Sheet</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="btnEdShareCard" title="Anonymized Bluff-Risk Card (no PII)">Share Card</button>
                 <button type="button" class="btn btn-sm btn-secondary" id="btnEdPick">Pick Winner</button>
                 <button type="button" class="btn btn-sm btn-primary" id="btnEdSave">Save Variant</button>
               </div>
