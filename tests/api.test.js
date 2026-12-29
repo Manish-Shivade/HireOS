@@ -599,6 +599,23 @@ test('forensic Landmine Audit v2: duplicate metrics, orphaned buzzwords, inflate
     assert.ok(sheetHtml.text.includes('Defend Every Line'));
     assert.ok(sheetHtml.text.includes('Duplicate Metric'));
 
+    // Direct Master Profile defense sheet (no variant required!)
+    const directSheet = await srv.req('POST', '/api/cv/defense-sheet', {
+      profile: bluffProfile,
+      mode: 'interviewer',
+      format: 'html',
+      useAi: false,
+    });
+    assert.equal(directSheet.status, 200);
+    assert.ok(directSheet.text.includes('5-Minute Screening Guide'));
+
+    // Index serves Cache-Control: no-store and versioned assets
+    const indexRes = await srv.req('GET', '/');
+    assert.equal(indexRes.status, 200);
+    assert.equal(indexRes.headers.get('cache-control'), 'no-store');
+    assert.ok(indexRes.text.includes('/app.js?v=3.2.0'));
+    assert.ok(indexRes.text.includes('btnMpLandmines'));
+
     const sheetMd = await srv.req('GET', `/api/cv/variants/${vid}/defense-sheet?format=md&mode=interviewer&useAi=false`);
     assert.equal(sheetMd.status, 200);
     assert.ok(sheetMd.text.includes('5-Minute Screening Guide'));

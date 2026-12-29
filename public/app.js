@@ -269,6 +269,106 @@ async function runPortalChat() {
 function switchStudioTab(tab) {
   document.querySelectorAll('.subtab').forEach((b) => b.classList.toggle('active', b.dataset.studioTab === tab));
   document.querySelectorAll('.studio-panel').forEach((p) => p.classList.toggle('active', p.id === `studio-${tab}`));
+  if (tab === 'editor' && !state.activeVariant && state.variants.length) {
+    openVariantEditor(state.variants[0].id);
+  }
+}
+
+function renderLandmineReport(container, res, mode) {
+  container.classList.remove('hidden');
+  const riskCls = res.overall_bluff_risk === 'Critical' || res.overall_bluff_risk === 'High'
+    ? 'badge-red'
+    : res.overall_bluff_risk === 'Moderate'
+    ? 'badge-amber'
+    : 'badge-green';
+  container.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap;">
+      <strong>${mode === 'interviewer' ? '5-Min Interviewer Screening Guide' : 'Forensic Landmine Audit'}</strong>
+      <div class="btn-row">
+        <span class="badge ${riskCls}">Bluff Risk: ${esc(res.overall_bluff_risk)} (${res.riskScore}/100)</span>
+        <span class="badge">${esc(res.provider || 'audit')}</span>
+      </div>
+    </div>
+    <div class="landmine-exec">${esc(res.executive_summary || '')}</div>
+    ${res.landmines.length ? res.landmines.map((l) => {
+      const lvl = String(l.risk_level || 'High').toLowerCase();
+      const cutText = l.fix_options?.cut_or_downgrade || '';
+      const proofText = l.fix_options?.add_proof_template || '';
+      return `
+        <div class="landmine-card ${esc(lvl)}">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
+            <div><span class="badge ${lvl === 'critical' ? 'badge-red' : lvl === 'high' ? 'badge-amber' : 'badge-blue'}">${esc(l.risk_level)}</span> <strong>#${esc(l.id)} ${esc(l.category)}</strong></div>
+            <small class="hint" style="margin:0;">${esc(l.location || '')}</small>
+          </div>
+          <div><strong>Claim:</strong> ${esc(l.flagged_claim)}</div>
+          <div class="hint" style="margin:3px 0;"><strong>Why it's a trap:</strong> ${esc(l.why_it_is_a_trap)}</div>
+          <div class="landmine-trap"><strong>Trap Question:</strong> ${esc(l.interviewer_trap_question)}</div>
+          ${(l.what_a_good_answer_requires || []).length ? `<details class="landmine-checklist"><summary>What a good answer requires (${l.what_a_good_answer_requires.length})</summary><ul>${l.what_a_good_answer_requires.map((q) => `<li>${esc(q)}</li>`).join('')}</ul></details>` : ''}
+          ${mode === 'candidate' && (cutText || proofText) ? `
+            <div class="fix-grid">
+              <div class="fix-box">
+                <strong>Safe Cut / Downgrade</strong>
+                <div>${esc(cutText)}</div>
+                <button type="button" class="link-btn copy-fix" data-copy="${esc(cutText)}" style="margin-top:4px;">Copy safe rewrite</button>
+              </div>
+              <div class="fix-box">
+                <strong>Add Proof Template</strong>
+                <div>${esc(proofText)}</div>
+                <button type="button" class="link-btn copy-fix" data-copy="${esc(proofText)}" style="margin-top:4px;">Copy template</button>
+              </div>
+            </div>` : ''}
+        </div>`;
+    }).join('') : '<div>No major landmines detected — every listed skill has backing evidence!</div>'}`;
+  container.querySelectorAll('.copy-fix').forEach((b) => {
+    b.onclick = () => {
+      navigator.clipboard?.writeText(b.dataset.copy).catch(() => {});
+      toast('Copied fix to clipboard — paste into your bullet & save!');
+    };
+  });
+}
+
+async function openShareCardModal(profile, jobDescription, variantId = null) {
+  let svgUrl = null;
+  if (variantId) {
+    const tokQ = state.token ? `?token=${encodeURIComponent(state.token)}` : '';
+    svgUrl = `/api/cv/variants/${variantId}/share-card${tokQ}`;
+  } else {
+    const headers = { 'Content-Type': 'application/json' };
+    if (state.token) headers['Authorization'] = `Bearer ${state.token}`;
+    const res = await fetch('/api/cv/landmines/share-card', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ profile, jobDescription }),
+    });
+    const svgText = await res.text();
+    svgUrl = URL.createObjectURL(new Blob([svgText], { type: 'image/svg+xml' }));
+  }
+  openModal('Anonymized Bluff-Risk Share Card', `
+    <p class="hint">Safe for Reddit, Blind, or X — your name, email, phone, and company names are stripped automatically.</p>
+    <img src="${svgUrl}" alt="Anonymized Bluff-Risk Card" style="width:100%;border-radius:10px;border:1px solid var(--border);" />
+    <div class="btn-row" style="margin-top:10px;">
+      <a class="btn btn-sm btn-primary" href="${svgUrl}" download="hireos-bluff-audit.svg">Download SVG Card</a>
+    </div>
+  `);
+}
+
+async function openDefenseSheetForProfile(profile, jobDescription, mode) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (state.token) headers['Authorization'] = `Bearer ${state.token}`;
+  const res = await fetch('/api/cv/defense-sheet', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ profile, jobDescription, mode, format: 'html' }),
+  });
+  const html = await res.text();
+  const win = window.open('', '_blank');
+  if (win) {
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+  } else {
+    toast('Allow pop-ups to view printable Defense Sheet', true);
+  }
 }
 
 // ─── Layout & Startup Preferences ────────────────────────
@@ -1103,6 +1203,7 @@ function renderVariantsGrid() {
       ${v.diffWarnings?.length ? `<div class="warning-box" style="margin:0;">${v.diffWarnings.length} verification warning(s) — inspect in Editor</div>` : ''}
       <div class="btn-row">
         <button class="btn btn-sm btn-primary" data-edit-var="${v.id}">Edit &amp; Preview</button>
+        <button class="btn btn-sm btn-secondary" data-audit-var="${v.id}">Audit</button>
         <button class="btn btn-sm btn-secondary" data-pick-var="${v.id}">${v.isPicked ? 'Winner' : 'Pick'}</button>
         <button class="btn btn-sm btn-ghost" data-dup-var="${v.id}">Copy</button>
         <a class="btn btn-sm btn-ghost" href="/api/cv/variants/${v.id}/export/pdf${tokQ}" target="_blank">PDF</a>
@@ -1113,6 +1214,10 @@ function renderVariantsGrid() {
   }).join('');
 
   el.querySelectorAll('[data-edit-var]').forEach((b) => b.onclick = () => openVariantEditor(b.dataset.editVar));
+  el.querySelectorAll('[data-audit-var]').forEach((b) => b.onclick = async () => {
+    await openVariantEditor(b.dataset.auditVar);
+    $('btnEdLandmines').click();
+  });
   el.querySelectorAll('[data-pick-var]').forEach((b) => b.onclick = async () => {
     await api(`/api/cv/variants/${b.dataset.pickVar}/pick`, { method: 'POST', body: JSON.stringify({}) });
     toast('Marked as winning CV variant!');
@@ -1705,57 +1810,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           mode,
         }),
       });
-      const box = $('edLandminesBox');
-      box.classList.remove('hidden');
-      const riskCls = res.overall_bluff_risk === 'Critical' || res.overall_bluff_risk === 'High'
-        ? 'badge-red'
-        : res.overall_bluff_risk === 'Moderate'
-        ? 'badge-amber'
-        : 'badge-green';
-      box.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap;">
-          <strong>${mode === 'interviewer' ? '5-Min Interviewer Screening Guide' : 'Forensic Landmine Audit'}</strong>
-          <div class="btn-row">
-            <span class="badge ${riskCls}">Bluff Risk: ${esc(res.overall_bluff_risk)} (${res.riskScore}/100)</span>
-            <span class="badge">${esc(res.provider || 'audit')}</span>
-          </div>
-        </div>
-        <div class="landmine-exec">${esc(res.executive_summary || '')}</div>
-        ${res.landmines.length ? res.landmines.map((l) => {
-          const lvl = String(l.risk_level || 'High').toLowerCase();
-          const cutText = l.fix_options?.cut_or_downgrade || '';
-          const proofText = l.fix_options?.add_proof_template || '';
-          return `
-            <div class="landmine-card ${esc(lvl)}">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
-                <div><span class="badge ${lvl === 'critical' ? 'badge-red' : lvl === 'high' ? 'badge-amber' : 'badge-blue'}">${esc(l.risk_level)}</span> <strong>#${esc(l.id)} ${esc(l.category)}</strong></div>
-                <small class="hint" style="margin:0;">${esc(l.location || '')}</small>
-              </div>
-              <div><strong>Claim:</strong> ${esc(l.flagged_claim)}</div>
-              <div class="hint" style="margin:3px 0;"><strong>Why it's a trap:</strong> ${esc(l.why_it_is_a_trap)}</div>
-              <div class="landmine-trap"><strong>Trap Question:</strong> ${esc(l.interviewer_trap_question)}</div>
-              ${(l.what_a_good_answer_requires || []).length ? `<details class="landmine-checklist"><summary>What a good answer requires (${l.what_a_good_answer_requires.length})</summary><ul>${l.what_a_good_answer_requires.map((q) => `<li>${esc(q)}</li>`).join('')}</ul></details>` : ''}
-              ${mode === 'candidate' && (cutText || proofText) ? `
-                <div class="fix-grid">
-                  <div class="fix-box">
-                    <strong>Safe Cut / Downgrade</strong>
-                    <div>${esc(cutText)}</div>
-                    <button type="button" class="link-btn copy-fix" data-copy="${esc(cutText)}" style="margin-top:4px;">Copy safe rewrite</button>
-                  </div>
-                  <div class="fix-box">
-                    <strong>Add Proof Template</strong>
-                    <div>${esc(proofText)}</div>
-                    <button type="button" class="link-btn copy-fix" data-copy="${esc(proofText)}" style="margin-top:4px;">Copy template</button>
-                  </div>
-                </div>` : ''}
-            </div>`;
-        }).join('') : '<div>No major landmines detected — every listed skill has backing evidence!</div>'}`;
-      box.querySelectorAll('.copy-fix').forEach((b) => {
-        b.onclick = () => {
-          navigator.clipboard?.writeText(b.dataset.copy).catch(() => {});
-          toast('Copied fix to clipboard — paste into your bullet & save!');
-        };
-      });
+      renderLandmineReport($('edLandminesBox'), res, mode);
       toast(`Bluff Risk: ${res.overall_bluff_risk} (${res.landmines.length} landmine(s))`);
     } finally {
       btn.disabled = false; btn.textContent = 'Landmine Check';
@@ -1767,17 +1822,77 @@ document.addEventListener('DOMContentLoaded', async () => {
     const tokQ = state.token ? `&token=${encodeURIComponent(state.token)}` : '';
     window.open(`/api/cv/variants/${state.activeVariant.id}/defense-sheet?format=html&mode=${mode}${tokQ}`, '_blank');
   };
-  $('btnEdShareCard').onclick = async () => {
+  $('btnEdShareCard').onclick = () => {
     if (!state.activeVariant) return;
-    const tokQ = state.token ? `?token=${encodeURIComponent(state.token)}` : '';
-    const svgUrl = `/api/cv/variants/${state.activeVariant.id}/share-card${tokQ}`;
-    openModal('Anonymized Bluff-Risk Share Card', `
-      <p class="hint">Safe for Reddit, Blind, or X — your name, email, phone, and company names are stripped automatically.</p>
-      <img src="${svgUrl}" alt="Anonymized Bluff-Risk Card" style="width:100%;border-radius:10px;border:1px solid var(--border);" />
-      <div class="btn-row" style="margin-top:10px;">
-        <a class="btn btn-sm btn-primary" href="${svgUrl}" download="hireos-bluff-audit.svg">Download SVG Card</a>
-      </div>
-    `);
+    openShareCardModal(state.activeVariant.profile, state.activeVariant.jobDescription, state.activeVariant.id);
+  };
+
+  // Direct Master Profile Landmine Audit controls (Tab 1 — no variant required!)
+  $('btnMpLandmines').onclick = async () => {
+    const profile = collectMasterForm();
+    if (!profile.name && !(profile.experience || []).length && !(profile.skills || []).length) {
+      toast('Upload a CV or enter your details first (or click Load Sample).', true);
+      return;
+    }
+    const mode = $('mpAuditMode').value;
+    const btn = $('btnMpLandmines');
+    btn.disabled = true; btn.textContent = 'Auditing…';
+    try {
+      const res = await api('/api/cv/landmines', {
+        method: 'POST',
+        body: JSON.stringify({ profile, jobDescription: $('stJd').value, mode }),
+      });
+      renderLandmineReport($('mpLandminesBox'), res, mode);
+      toast(`Bluff Risk: ${res.overall_bluff_risk} (${res.landmines.length} landmine(s))`);
+    } finally {
+      btn.disabled = false; btn.textContent = 'Landmine Check';
+    }
+  };
+  $('btnMpDefenseSheet').onclick = () => {
+    const profile = collectMasterForm();
+    openDefenseSheetForProfile(profile, $('stJd').value, $('mpAuditMode').value);
+  };
+  $('btnMpShareCard').onclick = () => {
+    openShareCardModal(collectMasterForm(), $('stJd').value, null);
+  };
+
+  // Empty Editor action buttons (zero dead-ends!)
+  $('btnEmptyCreateDraft').onclick = async () => {
+    const data = collectMasterForm();
+    if (!data.name) {
+      toast('Loading sample profile so you can start right away!');
+      $('btnLoadSample').click();
+    }
+    const profile = collectMasterForm();
+    await api('/api/profile/master', { method: 'PUT', body: JSON.stringify({ data: profile }) });
+    const res = await api('/api/cv/generate', {
+      method: 'POST',
+      body: JSON.stringify({
+        profile,
+        jobDescription: $('stJd').value,
+        useAi: false,
+        variants: [{ strategy: 'ats-balanced', theme: 'engineeringresumes', name: 'Master Editable CV' }],
+      }),
+    });
+    await loadStudio();
+    if (res.variants.length) await openVariantEditor(res.variants[0].id);
+  };
+  $('btnEmptyLoadSample').onclick = async () => {
+    $('btnLoadSample').click();
+    await $('btnGenerateVariants').click();
+    if (state.variants.length) await openVariantEditor(state.variants[0].id);
+  };
+  $('btnEmptyRunLandmine').onclick = async () => {
+    const profile = collectMasterForm();
+    if (!profile.name) {
+      toast('No Master Profile yet — loading sample first!');
+      $('btnLoadSample').click();
+    }
+    const res = await api('/api/cv/landmines', {
+      method: 'POST',
+      body: JSON.stringify({ profile: collectMasterForm(), jobDescription: $('stJd').value, mode: 'candidate' }),
+    });
+    renderLandmineReport($('emptyLandminesBox'), res, 'candidate');
   };
 
   $('btnEdPick').onclick = async () => {

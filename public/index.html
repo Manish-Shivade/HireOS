@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>HireOS — Job Search OS &amp; ATS CV Studio</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=3.2.0" />
 </head>
 <body>
   <header class="topbar">
@@ -277,6 +277,19 @@
               </label>
             </div>
             <div id="cvUploadStatus" class="insights-box hidden"></div>
+            <div class="card-subhead" style="margin-top:8px;">
+              <h4>Forensic Landmine Audit (Instant Bluff-Risk Check)</h4>
+            </div>
+            <div class="btn-row" style="margin-bottom:8px;">
+              <select id="mpAuditMode" style="width:auto;padding:5px 8px;font-size:12px;">
+                <option value="candidate">Candidate Defense</option>
+                <option value="interviewer">Interviewer Screen (B2B)</option>
+              </select>
+              <button type="button" class="btn btn-sm btn-primary" id="btnMpLandmines">Landmine Check</button>
+              <button type="button" class="btn btn-sm btn-secondary" id="btnMpDefenseSheet">Defense Sheet</button>
+              <button type="button" class="btn btn-sm btn-secondary" id="btnMpShareCard">Share Card</button>
+            </div>
+            <div id="mpLandminesBox" class="insights-box hidden"></div>
             <div class="grid-2">
               <div class="field"><label>Full Name *</label><input type="text" id="mpName" placeholder="Jane Doe" /></div>
               <div class="field"><label>Headline / Current Role</label><input type="text" id="mpHeadline" placeholder="Senior Software Engineer" /></div>
@@ -383,7 +396,14 @@
       <!-- Subtab 3: Live Per-Variant Editor -->
       <div class="studio-panel" id="studio-editor">
         <div id="editorEmpty" class="card empty-state">
-          <p>Select a CV variant from <strong>Compare &amp; Pick</strong> (or generate new variants) to edit and preview it live.</p>
+          <h3 style="margin-top:0;">Ready to Edit &amp; Audit Your CV</h3>
+          <p class="hint">No variant selected yet. Start immediately with one click:</p>
+          <div class="btn-row" style="justify-content:center;margin-top:10px;">
+            <button type="button" class="btn btn-primary" id="btnEmptyCreateDraft">Open Master Profile in Live Editor</button>
+            <button type="button" class="btn btn-secondary" id="btnEmptyLoadSample">Load Sample &amp; Generate 4 CVs</button>
+            <button type="button" class="btn btn-secondary" id="btnEmptyRunLandmine">Run Landmine Check on Master</button>
+          </div>
+          <div id="emptyLandminesBox" class="insights-box hidden" style="text-align:left;margin-top:12px;"></div>
         </div>
         <div id="editorWorkspace" class="editor-grid hidden">
           <div class="card editor-controls">
@@ -589,6 +609,6 @@
     </div>
   </div>
 
-  <script src="/app.js"></script>
+  <script src="/app.js?v=3.2.0"></script>
 </body>
 </html>

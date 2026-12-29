@@ -1032,6 +1032,24 @@ function createApp(options = {}) {
     return res.json(result);
   });
 
+  app.post('/api/cv/defense-sheet', aiRateLimit, async (req, res) => {
+    const body = req.body || {};
+    const profile = body.profile ? normalizeProfile(body.profile) : store.getMasterProfile().data;
+    const mode = body.mode === 'interviewer' ? 'interviewer' : 'candidate';
+    const format = String(body.format || 'html').toLowerCase();
+    const audit = await auditCvLandminesSmart(profile, body.jobDescription || '', {
+      useAi: body.useAi !== false,
+      mode,
+    });
+    if (format === 'md' || format === 'markdown') {
+      res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeSlug(profile.name)}_${mode}_guide.md"`);
+      return res.send(buildDefenseCheatSheetMarkdown(profile, audit));
+    }
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    return res.send(buildDefenseCheatSheetHtml(profile, audit));
+  });
+
   app.get('/api/cv/variants/:id/defense-sheet', aiRateLimit, async (req, res) => {
     const v = store.getVariantById(req.params.id);
     if (!v) return res.status(404).json({ error: 'CV variant not found' });
@@ -1201,8 +1219,15 @@ function createApp(options = {}) {
   });
 
   const publicDir = path.join(__dirname, 'public');
+  app.use((req, res, next) => {
+    if (req.path === '/' || req.path.endsWith('.html')) {
+      res.setHeader('Cache-Control', 'no-store');
+    }
+    next();
+  });
   app.use(express.static(publicDir));
   app.get('*', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.sendFile(path.join(publicDir, 'index.html'));
   });
 
