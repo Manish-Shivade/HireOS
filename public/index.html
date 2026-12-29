@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>HireOS — Job Search OS &amp; ATS CV Studio</title>
-  <link rel="stylesheet" href="/styles.css?v=3.3.0" />
+  <link rel="stylesheet" href="/styles.css?v=3.4.0" />
 </head>
 <body>
   <header class="topbar">
@@ -110,6 +110,7 @@
           <button type="button" class="seg-btn" data-disc-mode="portals">Portals &amp; Chat Search</button>
         </div>
         <div class="btn-row">
+          <button type="button" class="btn btn-sm btn-ghost" id="btnRescoreRadar" title="Re-score all scanned jobs against your Master Profile">Re-score All</button>
           <button type="button" class="btn btn-sm btn-secondary" id="btnManageRadarCompanies">Companies (<span id="radarCompCount">0</span>)</button>
           <button type="button" class="btn btn-sm btn-primary" id="btnScanRadar">Scan Open Roles</button>
         </div>
@@ -183,7 +184,10 @@
         <div class="card">
           <div class="card-head">
             <h3>Job Search Portals (<span id="portalCount">0</span>)</h3>
-            <span class="hint">Click ★ to favorite, edit any URL template, or add your own custom boards.</span>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm btn-secondary" id="btnOpenTopPortals">Open Top 3 Matches ↗</button>
+              <span class="hint" style="margin:0;">★ favorite · edit URL templates · add custom boards</span>
+            </div>
           </div>
           <div id="portalsGrid" class="portals-grid"></div>
         </div>
@@ -291,10 +295,15 @@
             <div class="card-head">
               <h3>Master Candidate Profile</h3>
               <div class="btn-row">
+                <select id="profileSwitcher" style="width:auto;padding:4px 8px;font-size:12px;" title="Switch between Master Profile and saved snapshots"></select>
+                <button type="button" class="btn btn-sm btn-ghost" id="btnSaveAsProfile" title="Save current fields as a named profile snapshot">+ Save Copy</button>
                 <label class="btn btn-sm btn-secondary file-btn">Import JSON<input type="file" id="inputImportProfile" accept=".json" hidden /></label>
                 <button type="button" class="btn btn-sm btn-secondary" id="btnExportProfile">Export JSON</button>
                 <button type="button" class="btn btn-sm btn-primary" id="btnSaveMaster">Save Master</button>
               </div>
+            </div>
+            <div id="masterStatusStrip" class="ats-banner" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span>Loading saved profile status…</span>
             </div>
             <p class="hint">Saved permanently in SQLite. Upload an existing CV to auto-fill, or add anything manually — social links, summaries, roles, projects, education, certs, or custom sections.</p>
             <div class="upload-banner">
@@ -715,6 +724,6 @@
     </div>
   </aside>
 
-  <script src="/app.js?v=3.3.0"></script>
+  <script src="/app.js?v=3.4.0"></script>
 </body>
 </html>

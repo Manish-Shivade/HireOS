@@ -22,7 +22,7 @@ const { renderCvDocxBuffer } = require('./lib/docxExport');
 const { buildPortalSearchUrl, runPortalChatSearch } = require('./lib/portalSearch');
 const { parseResumeUpload } = require('./lib/resumeParser');
 const { importJobFromUrl } = require('./lib/jobImporter');
-const { scanRadarCompanies, checkJobLiveness } = require('./lib/atsRadar');
+const { scanRadarCompanies, checkJobLiveness, computeFitScore } = require('./lib/atsRadar');
 const {
   auditCvLandminesSmart,
   buildDefenseCheatSheetMarkdown,
@@ -1075,6 +1075,15 @@ function createApp(options = {}) {
       newJobs,
       errors: result.errors,
     });
+  });
+
+  app.post('/api/radar/rescore', (req, res) => {
+    const master = store.getMasterProfile();
+    const profile = master ? master.data : {};
+    const jobs = store.listRadarJobs({ triageStatus: 'all' });
+    const scored = jobs.map((j) => ({ ...j, ...computeFitScore(j, profile) }));
+    store.upsertRadarJobs(scored);
+    return res.json({ rescored: scored.length });
   });
 
   app.get('/api/radar/jobs', (req, res) => {

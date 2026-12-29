@@ -1,28 +1,28 @@
 :root {
-  --bg: #f6f7fb;
-  --surface: #ffffff;
-  --surface-alt: #f1f4f9;
-  --border: #e3e8f0;
-  --text: #111827;
-  --muted: #5b667a;
+  --bg: #e6ebf3;
+  --surface: #f9fbfe;
+  --surface-alt: #edf2f8;
+  --border: #ccd6e4;
+  --text: #0f172a;
+  --muted: #4b5a70;
   --primary: #2563eb;
   --primary-hover: #1d4ed8;
-  --accent-bg: #eff6ff;
-  --green: #059669;
-  --green-bg: #ecfdf5;
+  --accent-bg: #dbeafe;
+  --green: #047857;
+  --green-bg: #d1fae5;
   --amber: #b45309;
-  --amber-bg: #fffbeb;
-  --red: #dc2626;
-  --red-bg: #fef2f2;
+  --amber-bg: #fef3c7;
+  --red: #b91c1c;
+  --red-bg: #fee2e2;
   --radius: 12px;
-  --shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 6px 18px rgba(15, 23, 42, 0.03);
+  --shadow: 0 2px 6px rgba(15, 23, 42, 0.06), 0 8px 20px rgba(15, 23, 42, 0.04);
 }
 
 [data-theme="dark"] {
-  --bg: #0b1120;
+  --bg: #080d1a;
   --surface: #111827;
-  --surface-alt: #1a2335;
-  --border: #253047;
+  --surface-alt: #182234;
+  --border: #26334a;
   --text: #f1f5f9;
   --muted: #94a3b8;
   --primary: #3b82f6;
@@ -34,8 +34,63 @@
   --amber-bg: #451a03;
   --red: #f87171;
   --red-bg: #450a0a;
-  --shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+  --shadow: 0 6px 24px rgba(0, 0, 0, 0.42);
 }
+
+[data-theme="dark"] .topbar,
+[data-theme="dark"] .studio-subnav,
+[data-theme="dark"] .modal,
+[data-theme="dark"] .drawer,
+[data-theme="dark"] .repeat-item,
+[data-theme="dark"] .fix-box,
+[data-theme="dark"] .layout-row,
+[data-theme="dark"] .guide-step,
+[data-theme="dark"] .strategy-item,
+[data-theme="dark"] .ats-banner,
+[data-theme="dark"] .upload-banner,
+[data-theme="dark"] .draft-box,
+[data-theme="dark"] .profile-check,
+[data-theme="dark"] .auth-card {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--border);
+}
+[data-theme="dark"] .btn-filter-big {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+[data-theme="dark"] .btn-filter-big .filter-count {
+  background: #0f172a;
+  color: #fff;
+}
+[data-theme="dark"] .btn-primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+[data-theme="dark"] .btn-secondary {
+  background: #172554;
+  border-color: #1e40af;
+  color: #bfdbfe;
+}
+[data-theme="dark"] .btn-danger {
+  background: #450a0a;
+  border-color: #991b1b;
+  color: #fca5a5;
+}
+[data-theme="dark"] .seg-toggle { border-color: var(--border); }
+[data-theme="dark"] .seg-btn.active { background: var(--primary); color: #fff; }
+[data-theme="dark"] .cat-pill.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+[data-theme="dark"] .portal-card.fav { background: #13203d; border-color: #2563eb; }
+[data-theme="dark"] .variant-card.picked { background: #052e2b; border-color: #10b981; }
+[data-theme="dark"] .kanban-card { background: #182234; border-color: var(--border); }
+[data-theme="dark"] .upload-banner { background: #13203d; border-color: #3b82f6; }
+[data-theme="dark"] .landmine-exec { background: #050914; border: 1px solid #334155; }
+[data-theme="dark"] .modal-head, [data-theme="dark"] .drawer-head { border-color: var(--border); }
+[data-theme="dark"] tr.clickable:hover { background: #182234; }
+[data-theme="dark"] .kpi { background: var(--surface); border-color: var(--border); }
+[data-theme="dark"] .card { background: var(--surface); border-color: var(--border); }
 
 [data-theme="dark"] input,
 [data-theme="dark"] select,

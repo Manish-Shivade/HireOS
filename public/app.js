@@ -1387,19 +1387,23 @@ function collectMasterForm() {
 }
 
 async function loadStudio() {
-  const [master, themesRes, appsRes, varsRes] = await Promise.all([
+  const [master, profilesRes, themesRes, appsRes, varsRes] = await Promise.all([
     api('/api/profile/master'),
+    api('/api/profiles'),
     api('/api/themes'),
     api('/api/applications'),
     api('/api/cv/variants'),
   ]);
   state.masterProfile = master;
+  state.profiles = profilesRes.profiles || [master];
   state.themes = themesRes.themes;
   state.strategies = themesRes.strategies;
   state.applications = appsRes.applications;
   state.variants = varsRes.variants;
 
   populateMasterForm(master.data || {});
+  renderMasterStatusStrip(master);
+  $('profileSwitcher').innerHTML = state.profiles.map((p) => `<option value="${p.id}" ${p.id === master.id ? 'selected' : ''}>${p.isMaster ? '★ ' : ''}${esc(p.label)}</option>`).join('');
   $('variantCountBadge').textContent = state.variants.length;
 
   const appOpts = `<option value="">None (standalone)</option>${state.applications.map((a) => `<option value="${a.id}">${esc(a.company)} — ${esc(a.role)}</option>`).join('')}`;
@@ -1417,6 +1421,18 @@ async function loadStudio() {
       </label>`).join('');
   }
   renderVariantsGrid();
+}
+
+function renderMasterStatusStrip(profileObj) {
+  const d = (profileObj && profileObj.data) || {};
+  const filled = [d.name, d.email, d.headline, d.summary, (d.skills || []).length, (d.experience || []).length, (d.education || []).length].filter(Boolean).length;
+  const pct = Math.round((filled / 7) * 100);
+  const when = profileObj && profileObj.updatedAt ? new Date(profileObj.updatedAt).toLocaleString() : 'Never';
+  const strip = $('masterStatusStrip');
+  if (!strip) return;
+  strip.innerHTML = d.name
+    ? `<span><strong>Saved:</strong> ${esc(profileObj.label || 'Master Profile')} (${esc(d.name)}) · <strong>${pct}%</strong> core filled · Updated ${esc(when)}</span><span class="badge badge-green">Editable &amp; Persisted</span>`
+    : `<span><strong>No Master Profile saved yet</strong> — upload your CV or fill details below, then click <strong>Save Master</strong>.</span><span class="badge badge-amber">Empty</span>`;
 }
 
 function renderVariantsGrid() {
@@ -1906,8 +1922,32 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('btnSaveMaster').onclick = async () => {
     const data = collectMasterForm();
     if (!data.name) { toast('Please enter your full name first.', true); return; }
-    await api('/api/profile/master', { method: 'PUT', body: JSON.stringify({ data }) });
-    toast('Master profile saved to SQLite!');
+    const saved = await api('/api/profile/master', { method: 'PUT', body: JSON.stringify({ data }) });
+    state.masterProfile = saved;
+    renderMasterStatusStrip(saved);
+    toast('Master profile saved! You can edit & re-save anytime.');
+  };
+  $('btnSaveAsProfile').onclick = () => openModal('Save Named Profile Snapshot', `
+    <p class="hint">Keep separate editable profiles (e.g., SRE, DevOps, Platform, Cloud Engineer) while preserving your Master Profile.</p>
+    <div class="field"><label>Snapshot Name *</label><input id="pfSnapName" placeholder="e.g., Senior SRE Profile" /></div>
+    <button type="button" class="btn btn-primary" id="btnConfirmSnap">Save Snapshot</button>
+  `, () => {
+    $('btnConfirmSnap').onclick = async () => {
+      const label = $('pfSnapName').value.trim();
+      const data = collectMasterForm();
+      if (!label) { toast('Enter a snapshot name', true); return; }
+      await api('/api/profiles', { method: 'POST', body: JSON.stringify({ label, data }) });
+      closeModal();
+      await loadStudio();
+      toast(`Saved snapshot "${label}"!`);
+    };
+  });
+  $('profileSwitcher').onchange = async (e) => {
+    const picked = (state.profiles || []).find((p) => p.id === e.target.value);
+    if (!picked) return;
+    populateMasterForm(picked.data || {});
+    renderMasterStatusStrip(picked);
+    toast(`Loaded "${picked.label}" — edit and click Save Master or + Save Copy.`);
   };
 
   $('btnLoadSample').onclick = () => {
@@ -2184,6 +2224,17 @@ document.addEventListener('DOMContentLoaded', async () => {
       $('discPortalsPane').classList.toggle('hidden', state.discMode !== 'portals');
     };
   });
+  $('btnRescoreRadar').onclick = async () => {
+    const res = await api('/api/radar/rescore', { method: 'POST' });
+    toast(`Re-scored ${res.rescored} live job(s) against your Master Profile!`);
+    loadRadar();
+  };
+  $('btnOpenTopPortals').onclick = () => {
+    const top = state.portals.slice(0, 3);
+    if (!top.length) { toast('No portals match current filter', true); return; }
+    top.forEach((p) => window.open(p.searchUrl || p.baseUrl, '_blank', 'noopener'));
+    toast(`Opened top ${top.length} matching portals!`);
+  };
   $('btnManageRadarCompanies').onclick = () => openRadarCompaniesModal();
   $('btnScanRadar').onclick = async () => {
     const btn = $('btnScanRadar');

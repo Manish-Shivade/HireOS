@@ -747,10 +747,28 @@ test('Live ATS Radar: normalizers (Greenhouse/Lever/Ashby), fit scoring, company
     const delComp = await srv.req('DELETE', `/api/radar/companies/${added.json.id}`);
     assert.equal(delComp.status, 204);
 
-    // Verify filter endpoint responds cleanly
+    // Verify filter endpoint & rescore endpoint respond cleanly
     const jobsRes = await srv.req('GET', '/api/radar/jobs?workMode=remote&minScore=50');
     assert.equal(jobsRes.status, 200);
     assert.ok(Array.isArray(jobsRes.json.jobs));
+    const rescoreRes = await srv.req('POST', '/api/radar/rescore');
+    assert.equal(rescoreRes.status, 200);
+    assert.equal(typeof rescoreRes.json.rescored, 'number');
+
+    // Boilerplate-heavy JD with HR/EEO/benefits noise still scores strong SRE >= 70% via alias matching
+    const noisyJd = `
+      Senior Site Reliability Engineer (San Francisco, California / Remote)
+      Requirements: Kubernetes, AWS, Terraform, CI/CD, observability, incident response.
+      Equal Opportunity Employer: we celebrate diversity, inclusion, disability accommodations, veteran status,
+      401k match, dental, vision, parental leave, wellness stipend, unlimited PTO, flexible schedule, competitive salary.
+    `;
+    const noisyFit = computeFitScore({ role: 'Senior Site Reliability Engineer', jobDescription: noisyJd }, SAMPLE_PROFILE);
+    assert.ok(noisyFit.fitScore >= 70, `Expected >=70% on noisy JD, got ${noisyFit.fitScore}%`);
+    assert.equal(noisyFit.verdict, 'apply');
+
+    // Expanded portal directory seeds 30+ high-signal portals
+    const portalsRes = await srv.req('GET', '/api/portals');
+    assert.ok(portalsRes.json.portals.length >= 30, `Expected >=30 portals, got ${portalsRes.json.portals.length}`);
   } finally {
     await srv.close();
   }
