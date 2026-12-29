@@ -408,14 +408,33 @@ function createApp(options = {}) {
     }
   });
 
+  function paginateList(allItems, query = {}) {
+    const total = allItems.length;
+    const rawLimit = query.limit !== undefined ? parseInt(query.limit, 10) : NaN;
+    const rawOffset = query.offset !== undefined ? parseInt(query.offset, 10) : 0;
+    const offset = Number.isInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+    const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 500) : total;
+    const items = Number.isInteger(rawLimit) && rawLimit > 0
+      ? allItems.slice(offset, offset + limit)
+      : allItems.slice(offset);
+    return {
+      items,
+      total,
+      limit,
+      offset,
+      hasMore: offset + items.length < total,
+    };
+  }
+
   // ─── Leads ────────────────────────────────────────────
   app.get('/api/leads', (req, res) => {
-    const leads = store.listLeads({
+    const all = store.listLeads({
       status: typeof req.query.status === 'string' ? req.query.status : undefined,
       source: typeof req.query.source === 'string' ? req.query.source : undefined,
       q: typeof req.query.q === 'string' ? req.query.q : undefined,
     });
-    res.json({ leads });
+    const page = paginateList(all, req.query);
+    res.json({ leads: page.items, total: page.total, limit: page.limit, offset: page.offset, hasMore: page.hasMore });
   });
 
   app.post('/api/leads', (req, res) => {
@@ -558,18 +577,15 @@ function createApp(options = {}) {
   // ─── Applications ─────────────────────────────────────
   app.get('/api/applications', (req, res) => {
     const minProb = req.query.minProbability !== undefined ? Number(req.query.minProbability) : undefined;
-    const limit = req.query.limit !== undefined ? parseInt(req.query.limit, 10) : undefined;
-    const offset = req.query.offset !== undefined ? parseInt(req.query.offset, 10) : undefined;
-    const applications = store.listApplications({
+    const all = store.listApplications({
       status: typeof req.query.status === 'string' && req.query.status ? req.query.status : undefined,
       source: typeof req.query.source === 'string' && req.query.source ? req.query.source : undefined,
       minProbability: Number.isFinite(minProb) ? minProb : undefined,
       q: typeof req.query.q === 'string' ? req.query.q : undefined,
       sort: typeof req.query.sort === 'string' ? req.query.sort : undefined,
-      limit,
-      offset,
     }).map((a) => ({ ...a, driftSeverity: evaluateRoleDrift(a).severity }));
-    res.json({ applications });
+    const page = paginateList(all, req.query);
+    res.json({ applications: page.items, total: page.total, limit: page.limit, offset: page.offset, hasMore: page.hasMore });
   });
 
   app.get('/api/applications/:id', (req, res) => {
@@ -822,11 +838,12 @@ function createApp(options = {}) {
 
   // ─── Contacts / Referrals ─────────────────────────────
   app.get('/api/contacts', (req, res) => {
-    const contacts = store.listContacts({
+    const all = store.listContacts({
       applicationId: typeof req.query.applicationId === 'string' ? req.query.applicationId : undefined,
       q: typeof req.query.q === 'string' ? req.query.q : undefined,
     });
-    res.json({ contacts });
+    const page = paginateList(all, req.query);
+    res.json({ contacts: page.items, total: page.total, limit: page.limit, offset: page.offset, hasMore: page.hasMore });
   });
 
   app.post('/api/contacts', (req, res) => {
@@ -854,11 +871,12 @@ function createApp(options = {}) {
 
   // ─── CV Studio (Multi-Variant Generation, Edit & Export) ──
   app.get('/api/cv/variants', (req, res) => {
-    const variants = store.listVariants({
+    const all = store.listVariants({
       applicationId: typeof req.query.applicationId === 'string' && req.query.applicationId ? req.query.applicationId : undefined,
       leadId: typeof req.query.leadId === 'string' && req.query.leadId ? req.query.leadId : undefined,
     });
-    res.json({ variants });
+    const page = paginateList(all, req.query);
+    res.json({ variants: page.items, total: page.total, limit: page.limit, offset: page.offset, hasMore: page.hasMore });
   });
 
   app.get('/api/cv/variants/:id', (req, res) => {
@@ -1214,6 +1232,44 @@ function createApp(options = {}) {
     return res.status(204).send();
   });
 
+  const radarScanJobs = new Map();
+  function rememberRadarJob(job) {
+    radarScanJobs.set(job.jobId, job);
+    if (radarScanJobs.size > 20) {
+      const oldest = radarScanJobs.keys().next().value;
+      radarScanJobs.delete(oldest);
+    }
+  }
+
+  async function executeRadarScan(companies, body, jobState = null) {
+    const master = store.getMasterProfile();
+    const result = await scanRadarCompanies(companies, {
+      masterProfile: master ? master.data : {},
+      maxPerCompany: Number(body.maxPerCompany) || 40,
+      concurrency: Number(body.concurrency) || 4,
+      onProgress: jobState
+        ? (p) => {
+          jobState.done = p.done;
+          jobState.total = p.total;
+          jobState.currentCompany = p.company;
+        }
+        : null,
+    });
+    const newJobs = store.upsertRadarJobs(result.jobs);
+    for (const c of companies) {
+      const cnt = result.jobs.filter((j) => j.ats === c.ats && j.companySlug === c.slug).length;
+      if (cnt > 0 || !result.errors.some((e) => e.company === c.name && e.ats === c.ats)) {
+        store.markRadarCompanyScanned(c.id, cnt);
+      }
+    }
+    return {
+      scannedCompanies: result.scannedCompanies,
+      foundJobs: result.jobs.length,
+      newJobs,
+      errors: result.errors,
+    };
+  }
+
   app.post('/api/radar/scan', aiRateLimit, async (req, res) => {
     const body = req.body || {};
     let companies = store.listRadarCompanies();
@@ -1223,24 +1279,43 @@ function createApp(options = {}) {
     }
     if (!companies.length) return res.status(400).json({ error: 'No target companies configured in Radar' });
 
-    const master = store.getMasterProfile();
-    const result = await scanRadarCompanies(companies, {
-      masterProfile: master ? master.data : {},
-      maxPerCompany: Number(body.maxPerCompany) || 40,
-    });
-    const newJobs = store.upsertRadarJobs(result.jobs);
-    for (const c of companies) {
-      const cnt = result.jobs.filter((j) => j.ats === c.ats && j.companySlug === c.slug).length;
-      if (cnt > 0 || !result.errors.some((e) => e.company === c.name && e.ats === c.ats)) {
-        store.markRadarCompanyScanned(c.id, cnt);
-      }
+    const runAsync = req.query.async === 'true' || Boolean(body.async);
+    if (runAsync) {
+      const job = {
+        jobId: crypto.randomUUID(),
+        status: 'running',
+        done: 0,
+        total: companies.length,
+        currentCompany: null,
+        scannedCompanies: 0,
+        foundJobs: 0,
+        newJobs: 0,
+        errors: [],
+        startedAt: new Date().toISOString(),
+        completedAt: null,
+      };
+      rememberRadarJob(job);
+      executeRadarScan(companies, body, job)
+        .then((summary) => {
+          Object.assign(job, summary, { status: 'completed', currentCompany: null, completedAt: new Date().toISOString() });
+        })
+        .catch((err) => {
+          job.status = 'failed';
+          job.errors = [{ company: 'radar', ats: 'all', error: err.message }];
+          job.completedAt = new Date().toISOString();
+          logger.error({ err, jobId: job.jobId }, 'Async radar scan failed');
+        });
+      return res.status(202).json(job);
     }
-    return res.json({
-      scannedCompanies: result.scannedCompanies,
-      foundJobs: result.jobs.length,
-      newJobs,
-      errors: result.errors,
-    });
+
+    const summary = await executeRadarScan(companies, body);
+    return res.json(summary);
+  });
+
+  app.get('/api/radar/scan/:jobId', (req, res) => {
+    const job = radarScanJobs.get(req.params.jobId);
+    if (!job) return res.status(404).json({ error: 'Radar scan job not found' });
+    return res.json(job);
   });
 
   app.post('/api/radar/rescore', (req, res) => {
@@ -1255,7 +1330,7 @@ function createApp(options = {}) {
   app.get('/api/radar/jobs', (req, res) => {
     const minScore = req.query.minScore !== undefined ? Number(req.query.minScore) : undefined;
     const maxAgeDays = req.query.maxAgeDays !== undefined ? Number(req.query.maxAgeDays) : undefined;
-    const jobs = store.listRadarJobs({
+    const all = store.listRadarJobs({
       q: typeof req.query.q === 'string' ? req.query.q : undefined,
       triageStatus: typeof req.query.triageStatus === 'string' ? req.query.triageStatus : undefined,
       verdict: typeof req.query.verdict === 'string' ? req.query.verdict : undefined,
@@ -1265,7 +1340,8 @@ function createApp(options = {}) {
       maxAgeDays: Number.isFinite(maxAgeDays) ? maxAgeDays : undefined,
       sort: typeof req.query.sort === 'string' ? req.query.sort : undefined,
     });
-    res.json({ jobs });
+    const page = paginateList(all, req.query);
+    res.json({ jobs: page.items, total: page.total, limit: page.limit, offset: page.offset, hasMore: page.hasMore });
   });
 
   app.patch('/api/radar/jobs/:id', (req, res) => {

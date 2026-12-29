@@ -924,3 +924,39 @@ test('power-user bulk actions for applications and leads', async () => {
     await srv.close();
   }
 });
+
+test('pagination metadata across list endpoints and async radar scan job lookup', async () => {
+  const srv = await startTestServer();
+  try {
+    await srv.req('POST', '/api/leads', { company: 'Page1', role: 'SRE 1' });
+    await srv.req('POST', '/api/leads', { company: 'Page2', role: 'SRE 2' });
+    await srv.req('POST', '/api/leads', { company: 'Page3', role: 'SRE 3' });
+
+    const p1 = await srv.req('GET', '/api/leads?limit=2&offset=0');
+    assert.equal(p1.status, 200);
+    assert.equal(p1.json.leads.length, 2);
+    assert.equal(p1.json.total, 3);
+    assert.equal(p1.json.limit, 2);
+    assert.equal(p1.json.offset, 0);
+    assert.equal(p1.json.hasMore, true);
+
+    const p2 = await srv.req('GET', '/api/leads?limit=2&offset=2');
+    assert.equal(p2.json.leads.length, 1);
+    assert.equal(p2.json.total, 3);
+    assert.equal(p2.json.hasMore, false);
+
+    // Applications, contacts, variants, and radar/jobs all include pagination metadata
+    for (const ep of ['/api/applications', '/api/contacts', '/api/cv/variants', '/api/radar/jobs']) {
+      const r = await srv.req('GET', ep);
+      assert.equal(r.status, 200);
+      assert.equal(typeof r.json.total, 'number');
+      assert.equal(typeof r.json.hasMore, 'boolean');
+    }
+
+    // Unknown async radar job ID returns 404
+    const missingJob = await srv.req('GET', '/api/radar/scan/nonexistent-job');
+    assert.equal(missingJob.status, 404);
+  } finally {
+    await srv.close();
+  }
+});

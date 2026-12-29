@@ -41,18 +41,54 @@ function toast(msg, isErr = false) {
   toast._t = setTimeout(() => el.classList.add('hidden'), 3200);
 }
 
+// Lightweight in-memory GET cache (15s TTL) + in-flight request deduplication
+// Automatically cleared on any mutating request (POST/PUT/PATCH/DELETE)
+const _apiCache = new Map();
+const _apiInflight = new Map();
+const API_CACHE_TTL_MS = 15_000;
+
 async function api(path, opts = {}) {
+  const method = String(opts.method || 'GET').toUpperCase();
+  const isGet = method === 'GET' && !opts.noCache;
+  if (!isGet && method !== 'GET') {
+    _apiCache.clear();
+  }
+  if (isGet) {
+    const hit = _apiCache.get(path);
+    if (hit && Date.now() - hit.at < API_CACHE_TTL_MS) {
+      return hit.data;
+    }
+    if (_apiInflight.has(path)) {
+      return _apiInflight.get(path);
+    }
+  }
+
   const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
   if (state.token) headers['Authorization'] = `Bearer ${state.token}`;
-  const res = await fetch(path, { ...opts, headers });
-  if (res.status === 401) {
-    $('authGate').classList.remove('hidden');
-    throw new Error('Unauthorized');
+  const reqPromise = (async () => {
+    const res = await fetch(path, { ...opts, headers });
+    if (res.status === 401) {
+      $('authGate').classList.remove('hidden');
+      throw new Error('Unauthorized');
+    }
+    if (res.status === 204) return null;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    if (isGet) {
+      _apiCache.set(path, { at: Date.now(), data });
+      if (_apiCache.size > 60) {
+        const oldest = _apiCache.keys().next().value;
+        _apiCache.delete(oldest);
+      }
+    }
+    return data;
+  })();
+
+  if (isGet) {
+    _apiInflight.set(path, reqPromise);
+    reqPromise.finally(() => _apiInflight.delete(path)).catch(() => {});
   }
-  if (res.status === 204) return null;
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-  return data;
+  return reqPromise;
 }
 
 // Authenticated download/preview helper — never leaks HIREOS_TOKEN into URLs or logs
@@ -2559,10 +2595,20 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('btnManageRadarCompanies').onclick = () => openRadarCompaniesModal();
   $('btnScanRadar').onclick = async () => {
     const btn = $('btnScanRadar');
-    btn.disabled = true; btn.textContent = 'Scanning…';
+    btn.disabled = true; btn.textContent = 'Starting scan…';
     try {
-      const res = await api('/api/radar/scan', { method: 'POST', body: JSON.stringify({}) });
-      toast(`Scanned ${res.scannedCompanies} boards · ${res.foundJobs} roles (${res.newJobs} new)${res.errors.length ? ` · ${res.errors.length} board error(s)` : ''}`);
+      let job = await api('/api/radar/scan?async=true', { method: 'POST', body: JSON.stringify({}) });
+      const jobId = job.jobId;
+      while (job.status === 'running') {
+        btn.textContent = `Scanning ${job.done || 0}/${job.total || '?'}…`;
+        await new Promise((r) => setTimeout(r, 700));
+        job = await api(`/api/radar/scan/${jobId}`, { noCache: true });
+      }
+      if (job.status === 'failed') {
+        throw new Error(job.errors?.[0]?.error || 'Radar scan failed');
+      }
+      toast(`Scanned ${job.scannedCompanies} boards · ${job.foundJobs} roles (${job.newJobs} new)${job.errors?.length ? ` · ${job.errors.length} board error(s)` : ''}`);
+      _apiCache.clear();
       await loadRadar();
     } catch (e) { toast(e.message, true); }
     finally { btn.disabled = false; btn.textContent = 'Scan Open Roles'; }
