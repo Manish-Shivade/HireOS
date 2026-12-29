@@ -142,6 +142,7 @@ function scoreBadge(score) {
 function switchView(view) {
   state.view = view;
   document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+  document.querySelectorAll('.mobile-nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
   if (view === 'dashboard') loadDashboard();
   if (view === 'insights') loadInsights();
@@ -1836,6 +1837,11 @@ async function loadSettings() {
     <div class="list-row"><span>Active AI Provider</span><strong>${esc(info.ai.activeProvider)}</strong></div>
     ${Object.entries(info.ai.providers).map(([k, v]) => `<div class="list-row"><span>${esc(k)} (${esc(v.model)})</span><span class="badge ${v.configured ? 'badge-green' : ''}">${v.configured ? 'Configured' : 'Not set'}</span></div>`).join('')}`;
   renderLayoutPanel();
+  try {
+    const hook = await api('/api/webhooks');
+    const inp = $('webhookUrlInput');
+    if (inp) inp.value = hook.url || '';
+  } catch { /* ignore */ }
 }
 
 // ─── Modal helper ────────────────────────────────────────
@@ -2505,6 +2511,59 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     };
   }
+  const btnSaveHook = $('btnSaveWebhook');
+  if (btnSaveHook) {
+    btnSaveHook.onclick = async () => {
+      try {
+        await api('/api/webhooks', { method: 'PUT', body: JSON.stringify({ url: $('webhookUrlInput').value.trim() }) });
+        toast('Webhook saved!');
+      } catch (err) { toast(err.message, true); }
+    };
+  }
+  const btnTestHook = $('btnTestWebhook');
+  if (btnTestHook) {
+    btnTestHook.onclick = async () => {
+      try {
+        const res = await api('/api/webhooks/test', { method: 'POST' });
+        toast(res.ok ? `Webhook delivered (HTTP ${res.status})` : `Webhook returned HTTP ${res.status}`, !res.ok);
+      } catch (err) { toast(err.message, true); }
+    };
+  }
+  const btnFindDups = $('btnFindDuplicates');
+  if (btnFindDups) {
+    btnFindDups.onclick = async () => {
+      try {
+        const { groups } = await api('/api/applications/duplicates');
+        if (!groups.length) {
+          toast('No duplicate applications found!');
+          return;
+        }
+        openModal(`Duplicate Applications (${groups.length})`, groups.map((g) => {
+          const [keep, drop] = g.applications;
+          return `<div class="list-row" style="align-items:center;gap:10px;">
+            <div><strong>${esc(g.role)}</strong> at ${esc(g.company)}<div class="hint">${g.applications.length} copies found</div></div>
+            <button type="button" class="btn btn-sm btn-primary" data-merge-keep="${keep.id}" data-merge-drop="${drop.id}">Merge</button>
+          </div>`;
+        }).join(''), () => {
+          $('modalBody').querySelectorAll('[data-merge-keep]').forEach((b) => {
+            b.onclick = async () => {
+              await api('/api/applications/merge', {
+                method: 'POST',
+                body: JSON.stringify({ keepId: b.dataset.mergeKeep, mergeId: b.dataset.mergeDrop }),
+              });
+              toast('Merged duplicate application!');
+              closeModal();
+              if (state.view === 'pipeline') loadPipeline();
+            };
+          });
+        });
+      } catch (err) { toast(err.message, true); }
+    };
+  }
+  document.querySelectorAll('.mobile-nav-btn').forEach((b) => {
+    b.onclick = () => switchView(b.dataset.view);
+  });
+
   const btnNotifs = $('btnEnableNotifs');
   if (btnNotifs) {
     const syncNotifBtn = () => {

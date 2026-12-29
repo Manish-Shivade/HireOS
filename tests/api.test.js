@@ -1001,3 +1001,44 @@ test('OpenAPI 3.1 docs and CSV export/import roundtrip with duplicate skipping',
     await srv.close();
   }
 });
+
+test('SSRF-safe webhooks config and transactional duplicate application merge', async () => {
+  const srv = await startTestServer();
+  try {
+    // Reject localhost/private webhook URLs
+    const badHook = await srv.req('PUT', '/api/webhooks', { url: 'http://127.0.0.1:8080/hook' });
+    assert.equal(badHook.status, 400);
+
+    const okHook = await srv.req('PUT', '/api/webhooks', { url: 'https://example.com/hook', events: ['offer', 'interview'] });
+    assert.equal(okHook.status, 200);
+    assert.equal(okHook.json.url, 'https://example.com/hook');
+
+    const getHook = await srv.req('GET', '/api/webhooks');
+    assert.deepEqual(getHook.json.events, ['offer', 'interview']);
+
+    // Duplicate merge reassigns interviews and removes merged record
+    const a1 = await srv.req('POST', '/api/applications', {
+      company: 'DupMergeCo', role: 'Senior SRE', notes: 'First note', skipScore: true,
+    });
+    const a2 = await srv.req('POST', '/api/applications', {
+      company: 'DupMergeCo', role: 'Senior SRE', salaryRange: '$190k', notes: 'Second note', skipScore: true,
+    });
+    await srv.req('POST', '/api/interviews', { applicationId: a2.json.id, roundName: 'System Design' });
+
+    const dups = await srv.req('GET', '/api/applications/duplicates');
+    assert.equal(dups.status, 200);
+    assert.equal(dups.json.groups.length, 1);
+
+    const merged = await srv.req('POST', '/api/applications/merge', { keepId: a1.json.id, mergeId: a2.json.id });
+    assert.equal(merged.status, 200);
+    assert.equal(merged.json.salaryRange, '$190k');
+    assert.ok(merged.json.notes.includes('First note'));
+    assert.ok(merged.json.notes.includes('Second note'));
+    assert.equal(merged.json.interviews.length, 1);
+
+    const gone = await srv.req('GET', `/api/applications/${a2.json.id}`);
+    assert.equal(gone.status, 404);
+  } finally {
+    await srv.close();
+  }
+});

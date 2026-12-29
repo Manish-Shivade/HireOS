@@ -28,7 +28,7 @@ const {
 const { renderCvDocxBuffer } = require('./lib/docxExport');
 const { buildPortalSearchUrl, runPortalChatSearch } = require('./lib/portalSearch');
 const { parseResumeUpload } = require('./lib/resumeParser');
-const { importJobFromUrl } = require('./lib/jobImporter');
+const { importJobFromUrl, isBlockedHost } = require('./lib/jobImporter');
 const { scanRadarCompanies, checkJobLiveness, computeFitScore } = require('./lib/atsRadar');
 const { humanizeProfileSmart, computeHumanScore } = require('./lib/humanizer');
 const {
@@ -722,6 +722,94 @@ function createApp(options = {}) {
     return res.json({ imported, skipped, errors });
   });
 
+  const WEBHOOK_EVENTS = ['application_created', 'status_change', 'interview', 'offer'];
+  function getWebhookConfig() {
+    return store.getMeta('webhooks_config', { url: '', events: ['interview', 'offer', 'status_change'] });
+  }
+  function validatePublicWebhookUrl(rawUrl) {
+    const trimmed = String(rawUrl || '').trim();
+    if (!trimmed) return { ok: true, url: '' };
+    let parsed;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return { ok: false, error: 'Invalid webhook URL' };
+    }
+    if (!['http:', 'https:'].includes(parsed.protocol)) {
+      return { ok: false, error: 'Webhook URL must use http:// or https://' };
+    }
+    if (isBlockedHost(parsed.hostname)) {
+      return { ok: false, error: 'Webhook URL cannot target localhost or private IP ranges' };
+    }
+    return { ok: true, url: parsed.toString() };
+  }
+  async function dispatchWebhook(event, payload) {
+    try {
+      const cfg = getWebhookConfig();
+      if (!cfg.url || !(cfg.events || []).includes(event)) return;
+      await fetch(cfg.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'User-Agent': 'HireOS-Webhook/3.0' },
+        body: JSON.stringify({ event, timestamp: new Date().toISOString(), app: 'HireOS', data: payload }),
+        signal: AbortSignal.timeout(4000),
+      });
+    } catch (err) {
+      logger.warn({ err: err.message, event }, 'Webhook delivery failed');
+    }
+  }
+
+  app.get('/api/webhooks', (req, res) => {
+    res.json({ ...getWebhookConfig(), availableEvents: WEBHOOK_EVENTS });
+  });
+
+  app.put('/api/webhooks', (req, res) => {
+    const body = req.body || {};
+    const check = validatePublicWebhookUrl(body.url);
+    if (!check.ok) return res.status(400).json({ error: check.error });
+    const events = Array.isArray(body.events)
+      ? body.events.filter((e) => WEBHOOK_EVENTS.includes(e))
+      : WEBHOOK_EVENTS;
+    const saved = { url: check.url, events };
+    store.setMeta('webhooks_config', saved);
+    return res.json({ ...saved, availableEvents: WEBHOOK_EVENTS });
+  });
+
+  app.post('/api/webhooks/test', async (req, res) => {
+    const cfg = getWebhookConfig();
+    if (!cfg.url) return res.status(400).json({ error: 'No webhook URL configured' });
+    const check = validatePublicWebhookUrl(cfg.url);
+    if (!check.ok) return res.status(400).json({ error: check.error });
+    try {
+      const r = await fetch(check.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'User-Agent': 'HireOS-Webhook/3.0' },
+        body: JSON.stringify({ event: 'test', timestamp: new Date().toISOString(), app: 'HireOS', text: 'HireOS test webhook connected!' }),
+        signal: AbortSignal.timeout(5000),
+      });
+      return res.json({ ok: r.ok, status: r.status });
+    } catch (err) {
+      return res.status(502).json({ error: `Webhook request failed: ${err.message}` });
+    }
+  });
+
+  app.get('/api/applications/duplicates', (req, res) => {
+    res.json({ groups: store.findDuplicateApplicationGroups() });
+  });
+
+  app.post('/api/applications/merge', (req, res) => {
+    const { keepId, mergeId } = req.body || {};
+    try {
+      const merged = store.mergeApplications(String(keepId || ''), String(mergeId || ''));
+      if (!merged) return res.status(404).json({ error: 'One or both applications not found' });
+      return res.json({
+        ...merged,
+        interviews: store.listInterviews({ applicationId: merged.id }),
+      });
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
+  });
+
   app.get('/api/applications/:id', (req, res) => {
     const record = store.getApplicationById(req.params.id);
     if (!record) return res.status(404).json({ error: 'Application not found' });
@@ -769,6 +857,7 @@ function createApp(options = {}) {
       profileId: body.profileId || null,
     });
     const scored = body.skipScore ? created : await runAndPersistScore(created.id, created.profileId);
+    dispatchWebhook('application_created', { id: scored.id, company: scored.company, role: scored.role, status: scored.status });
     return res.status(201).json(scored);
   });
 
@@ -782,7 +871,14 @@ function createApp(options = {}) {
     if (patch.priority && !VALID_PRIORITIES.has(patch.priority)) {
       return res.status(400).json({ error: 'priority must be low, medium, or high' });
     }
-    return res.json(store.updateApplication(req.params.id, patch));
+    const updated = store.updateApplication(req.params.id, patch);
+    if (patch.status && patch.status !== existing.status) {
+      dispatchWebhook('status_change', { id: updated.id, company: updated.company, role: updated.role, from: existing.status, to: patch.status });
+      if (patch.status === 'offer') {
+        dispatchWebhook('offer', { id: updated.id, company: updated.company, role: updated.role, salaryRange: updated.salaryRange });
+      }
+    }
+    return res.json(updated);
   });
 
   app.post('/api/applications/bulk', (req, res) => {
@@ -922,6 +1018,7 @@ function createApp(options = {}) {
       return res.status(404).json({ error: 'Application not found' });
     }
     const created = store.createInterview(body);
+    dispatchWebhook('interview', { id: created.id, applicationId: created.applicationId, roundName: created.roundName, scheduledAt: created.scheduledAt });
     return res.status(201).json(created);
   });
 
