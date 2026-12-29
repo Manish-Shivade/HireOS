@@ -48,6 +48,41 @@ async function api(path, opts = {}) {
   return data;
 }
 
+// Authenticated download/preview helper — never leaks HIREOS_TOKEN into URLs or logs
+async function authFetchBlob(url, opts = {}) {
+  const headers = { ...(opts.headers || {}) };
+  if (state.token) headers['Authorization'] = `Bearer ${state.token}`;
+  const res = await fetch(url, { ...opts, headers });
+  if (res.status === 401) {
+    $('authGate').classList.remove('hidden');
+    throw new Error('Unauthorized');
+  }
+  if (!res.ok) throw new Error(`Download failed (${res.status})`);
+  const disp = res.headers.get('content-disposition') || '';
+  const m = disp.match(/filename="?([^"]+)"?/i);
+  return { blob: await res.blob(), filename: m ? m[1] : null };
+}
+
+async function authDownload(url, fallbackName, { openInTab = false, opts = {} } = {}) {
+  try {
+    const { blob, filename } = await authFetchBlob(url, opts);
+    const objUrl = URL.createObjectURL(blob);
+    if (openInTab) {
+      window.open(objUrl, '_blank', 'noopener');
+    } else {
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = filename || fallbackName || 'download';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+    setTimeout(() => URL.revokeObjectURL(objUrl), 60_000);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
 function fmtDate(iso) {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -330,18 +365,15 @@ function renderLandmineReport(container, res, mode) {
 async function openShareCardModal(profile, jobDescription, variantId = null) {
   let svgUrl = null;
   if (variantId) {
-    const tokQ = state.token ? `?token=${encodeURIComponent(state.token)}` : '';
-    svgUrl = `/api/cv/variants/${variantId}/share-card${tokQ}`;
+    const { blob } = await authFetchBlob(`/api/cv/variants/${variantId}/share-card`);
+    svgUrl = URL.createObjectURL(blob);
   } else {
-    const headers = { 'Content-Type': 'application/json' };
-    if (state.token) headers['Authorization'] = `Bearer ${state.token}`;
-    const res = await fetch('/api/cv/landmines/share-card', {
+    const { blob } = await authFetchBlob('/api/cv/landmines/share-card', {
       method: 'POST',
-      headers,
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ profile, jobDescription }),
     });
-    const svgText = await res.text();
-    svgUrl = URL.createObjectURL(new Blob([svgText], { type: 'image/svg+xml' }));
+    svgUrl = URL.createObjectURL(blob);
   }
   openModal('Anonymized Bluff-Risk Share Card', `
     <p class="hint">Safe for Reddit, Blind, or X — your name, email, phone, and company names are stripped automatically.</p>
@@ -609,8 +641,11 @@ async function loadDashboard() {
     : '<p class="hint">Add applications to see top-ranked opportunities.</p>';
 
   $('upcomingInterviewsBox').innerHTML = s.upcomingInterviews.length
-    ? s.upcomingInterviews.map((iv) => `<div class="list-row"><div><strong>${esc(iv.roundName)}</strong><br><small class="hint">${esc(iv.company)} — ${esc(iv.role)} · ${fmtDate(iv.scheduledAt)}</small></div><a class="btn btn-sm btn-ghost" href="/api/interviews/${iv.id}/ics${state.token ? `?token=${encodeURIComponent(state.token)}` : ''}">.ics</a></div>`).join('')
+    ? s.upcomingInterviews.map((iv) => `<div class="list-row"><div><strong>${esc(iv.roundName)}</strong><br><small class="hint">${esc(iv.company)} — ${esc(iv.role)} · ${fmtDate(iv.scheduledAt)}</small></div><button type="button" class="btn btn-sm btn-ghost" data-dl-ics="${iv.id}">.ics</button></div>`).join('')
     : '<p class="hint">No upcoming interviews scheduled.</p>';
+  $('upcomingInterviewsBox').querySelectorAll('[data-dl-ics]').forEach((b) => {
+    b.onclick = () => authDownload(`/api/interviews/${b.dataset.dlIcs}/ics`, `interview.ics`);
+  });
 
   const alertRows = [
     ...s.dueFollowUps.map((f) => `<div class="list-row"><div><strong>Follow up: ${esc(f.company)}</strong><br><small class="hint">${esc(f.role)} · Due ${fmtDate(f.followUpDate)}</small></div><span class="badge badge-blue">Due</span></div>`),
@@ -710,7 +745,7 @@ async function openAppDrawer(id) {
 
     <div class="card">
       <div class="card-head"><h3>Interview Rounds (${a.interviews.length})</h3><button class="btn btn-sm btn-ghost" id="dwAddIv">+ Add Round</button></div>
-      ${a.interviews.map((iv) => `<div class="list-row"><div><strong>${esc(iv.roundName)}</strong> (${esc(iv.roundType)})<br><small class="hint">${fmtDate(iv.scheduledAt)} · ${esc(iv.outcome)}</small></div><a class="btn btn-sm btn-ghost" href="/api/interviews/${iv.id}/ics${state.token ? `?token=${encodeURIComponent(state.token)}` : ''}">.ics</a></div>`).join('') || '<p class="hint">No rounds added yet.</p>'}
+      ${a.interviews.map((iv) => `<div class="list-row"><div><strong>${esc(iv.roundName)}</strong> (${esc(iv.roundType)})<br><small class="hint">${fmtDate(iv.scheduledAt)} · ${esc(iv.outcome)}</small></div><button type="button" class="btn btn-sm btn-ghost" data-dl-ics="${iv.id}">.ics</button></div>`).join('') || '<p class="hint">No rounds added yet.</p>'}
     </div>
 
     <div class="card">
@@ -804,6 +839,9 @@ async function openAppDrawer(id) {
     $('studioAppLink').value = a.id;
     toast('Loaded JD into CV Studio — choose formats and click Generate!');
   };
+  $('drawerBody').querySelectorAll('[data-dl-ics]').forEach((b) => {
+    b.onclick = () => authDownload(`/api/interviews/${b.dataset.dlIcs}/ics`, 'interview.ics');
+  });
   $('drawerBody').querySelectorAll('[data-edit-v]').forEach((b) => {
     b.onclick = () => { $('drawer').classList.add('hidden'); switchView('studio'); openVariantEditor(b.dataset.editV); };
   });
@@ -1187,7 +1225,6 @@ function renderVariantsGrid() {
     el.innerHTML = '<p class="empty-state">No CV variants generated yet. Fill in your details + JD and click <strong>Generate CV Variants</strong>.</p>';
     return;
   }
-  const tokQ = state.token ? `?token=${encodeURIComponent(state.token)}` : '';
   el.innerHTML = state.variants.map((v) => {
     const score = v.atsReport?.overall_score ?? '—';
     const kwPct = v.atsReport?.keyword_match_pct ?? '—';
@@ -1206,12 +1243,19 @@ function renderVariantsGrid() {
         <button class="btn btn-sm btn-secondary" data-audit-var="${v.id}">Audit</button>
         <button class="btn btn-sm btn-secondary" data-pick-var="${v.id}">${v.isPicked ? 'Winner' : 'Pick'}</button>
         <button class="btn btn-sm btn-ghost" data-dup-var="${v.id}">Copy</button>
-        <a class="btn btn-sm btn-ghost" href="/api/cv/variants/${v.id}/export/pdf${tokQ}" target="_blank">PDF</a>
-        <a class="btn btn-sm btn-ghost" href="/api/cv/variants/${v.id}/export/docx${tokQ}">DOCX</a>
+        <button type="button" class="btn btn-sm btn-ghost" data-exp-var="${v.id}:pdf">PDF</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-exp-var="${v.id}:docx">DOCX</button>
         <button class="btn btn-sm btn-danger" data-del-var="${v.id}">×</button>
       </div>
     </div>`;
   }).join('');
+
+  el.querySelectorAll('[data-exp-var]').forEach((b) => {
+    b.onclick = () => {
+      const [id, fmt] = b.dataset.expVar.split(':');
+      authDownload(`/api/cv/variants/${id}/export/${fmt}`, `cv.${fmt}`, { openInTab: fmt === 'pdf' });
+    };
+  });
 
   el.querySelectorAll('[data-edit-var]').forEach((b) => b.onclick = () => openVariantEditor(b.dataset.editVar));
   el.querySelectorAll('[data-audit-var]').forEach((b) => b.onclick = async () => {
@@ -1819,8 +1863,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('btnEdDefenseSheet').onclick = () => {
     if (!state.activeVariant) return;
     const mode = $('edAuditMode').value;
-    const tokQ = state.token ? `&token=${encodeURIComponent(state.token)}` : '';
-    window.open(`/api/cv/variants/${state.activeVariant.id}/defense-sheet?format=html&mode=${mode}${tokQ}`, '_blank');
+    authDownload(`/api/cv/variants/${state.activeVariant.id}/defense-sheet?format=html&mode=${mode}`, `defense-sheet.html`, { openInTab: true });
   };
   $('btnEdShareCard').onclick = () => {
     if (!state.activeVariant) return;
@@ -1909,16 +1952,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     btn.onclick = () => {
       if (!state.activeVariant) return;
       const fmt = btn.dataset.export;
-      const tokQ = state.token ? `?token=${encodeURIComponent(state.token)}` : '';
-      const url = `/api/cv/variants/${state.activeVariant.id}/export/${fmt}${tokQ}`;
-      window.open(url, '_blank');
+      authDownload(`/api/cv/variants/${state.activeVariant.id}/export/${fmt}`, `cv.${fmt}`, { openInTab: fmt === 'pdf' });
     };
   });
 
   // Backup
   $('btnExportBackup').onclick = () => {
-    const tokQ = state.token ? `?token=${encodeURIComponent(state.token)}` : '';
-    window.open(`/api/export${tokQ}`, '_blank');
+    authDownload('/api/export', 'hireos-backup.json');
   };
   $('inputImportBackup').onchange = async (e) => {
     const file = e.target.files[0];

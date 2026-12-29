@@ -111,6 +111,7 @@ function createApp(options = {}) {
   const store = options.store || createDatabase(options.dbPath);
   const authToken = (options.authToken !== undefined ? options.authToken : process.env.HIREOS_TOKEN || '').trim();
   const app = express();
+  app.set('trust proxy', 1);
 
   app.use(express.json({ limit: '10mb' }));
 
@@ -121,11 +122,21 @@ function createApp(options = {}) {
   });
 
   const aiHits = new Map();
+  let lastPrune = Date.now();
   function aiRateLimit(req, res, next) {
     const key = req.ip || 'local';
     const now = Date.now();
     const windowMs = 60_000;
     const maxReq = Number(process.env.AI_RATE_LIMIT_PER_MIN || 30);
+    // Periodically prune stale IP entries so aiHits cannot grow unbounded
+    if (now - lastPrune > windowMs * 2) {
+      lastPrune = now;
+      for (const [k, times] of aiHits.entries()) {
+        const fresh = times.filter((t) => now - t < windowMs);
+        if (fresh.length) aiHits.set(k, fresh);
+        else aiHits.delete(k);
+      }
+    }
     const list = (aiHits.get(key) || []).filter((t) => now - t < windowMs);
     if (list.length >= maxReq) {
       return res.status(429).json({ error: 'Rate limit exceeded for AI actions — wait a minute and retry.' });
@@ -151,10 +162,9 @@ function createApp(options = {}) {
     const authHeader = req.get('authorization') || '';
     const bearer = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
     const headerToken = req.get('x-hireos-token') || '';
-    const queryToken = typeof req.query.token === 'string' ? req.query.token : '';
-    const provided = bearer || headerToken || queryToken;
+    const provided = bearer || headerToken;
     if (!provided || !tokensEqual(provided, authToken)) {
-      return res.status(401).json({ error: 'Unauthorized — provide valid HIREOS_TOKEN' });
+      return res.status(401).json({ error: 'Unauthorized — provide valid HIREOS_TOKEN header' });
     }
     return next();
   });
@@ -1231,16 +1241,40 @@ function createApp(options = {}) {
     res.sendFile(path.join(publicDir, 'index.html'));
   });
 
+  // Global Express 4 error handler (handles malformed JSON, payload limit, & unexpected errors)
+  app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    if (err && err.type === 'entity.parse.failed') {
+      return res.status(400).json({ error: 'Malformed JSON request body' });
+    }
+    if (err && err.type === 'entity.too.large') {
+      return res.status(413).json({ error: 'Request body too large' });
+    }
+    console.error('[HireOS Error]', err && err.stack ? err.stack : err);
+    return res.status(500).json({ error: 'Internal server error' });
+  });
+
   return { app, store };
 }
 
 if (require.main === module) {
   const PORT = process.env.PORT || 3000;
-  const { app } = createApp();
-  app.listen(PORT, '0.0.0.0', () => {
+  const { app, store } = createApp();
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`HireOS v3.0.0 running on port ${PORT}`);
     console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
   });
+
+  function shutdown(signal) {
+    console.log(`\nReceived ${signal}, shutting down cleanly...`);
+    server.close(() => {
+      try { store.close(); } catch { /* already closed */ }
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 5000).unref();
+  }
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 module.exports = { createApp };

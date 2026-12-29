@@ -664,3 +664,38 @@ test('forensic Landmine Audit v2: duplicate metrics, orphaned buzzwords, inflate
     await srv.close();
   }
 });
+
+test('production hardening: header-only auth, malformed JSON handler, and UI DOM-wiring smoke check', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const srv = await startTestServer({ authToken: 'top-secret' });
+  try {
+    // Query-string token must be rejected (no token leakage in URLs/logs)
+    const qsAuth = await srv.req('GET', '/api/leads?token=top-secret');
+    assert.equal(qsAuth.status, 401);
+
+    // Bearer header works
+    const hdrAuth = await srv.req('GET', '/api/leads', undefined, { Authorization: 'Bearer top-secret' });
+    assert.equal(hdrAuth.status, 200);
+    assert.equal(hdrAuth.headers.get('x-content-type-options'), 'nosniff');
+
+    // Malformed JSON handled cleanly with 400 (no crash/HTML stack trace)
+    const badJsonRes = await fetch(`${srv.baseUrl}/api/leads`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer top-secret' },
+      body: '{invalid-json',
+    });
+    assert.equal(badJsonRes.status, 400);
+    const badJsonBody = await badJsonRes.json();
+    assert.ok(badJsonBody.error.includes('Malformed JSON'));
+
+    // UI DOM-wiring check: every $('id') in app.js must exist in index.html or app.js templates
+    const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+    const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    const refs = [...new Set([...js.matchAll(/\$\('([A-Za-z0-9_-]+)'\)/g)].map((m) => m[1]))];
+    const missing = refs.filter((id) => !html.includes(`id="${id}"`) && !js.includes(`id="${id}"`));
+    assert.deepEqual(missing, [], `Missing DOM IDs referenced in app.js: ${missing.join(', ')}`);
+  } finally {
+    await srv.close();
+  }
+});
