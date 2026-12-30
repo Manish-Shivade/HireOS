@@ -4,6 +4,7 @@ const state = {
   token: localStorage.getItem('hireos_token') || '',
   view: 'dashboard',
   pipeMode: 'kanban',
+  calWeekOffset: 0,
   themes: [],
   strategies: [],
   applications: [],
@@ -1127,19 +1128,170 @@ function renderPipeline() {
     return;
   }
 
+  if (state.pipeMode === 'calendar') {
+    renderCalendarView(el);
+    return;
+  }
+
   el.innerHTML = `<div class="kanban">${KANBAN_STATUSES.map((st) => {
     const items = state.applications.filter((a) => a.status === st);
-    return `<div class="kanban-col">
+    return `<div class="kanban-col" data-drop-status="${st}">
       <div class="kanban-col-head"><span>${st}</span><span>${items.length}</span></div>
       ${items.map((a) => `
-        <div class="kanban-card" data-open-app="${a.id}">
+        <div class="kanban-card" draggable="true" tabindex="0" data-open-app="${a.id}" data-card-status="${st}" aria-label="${esc(a.role)} at ${esc(a.company)}, stage ${st}. Press left or right arrow to move stage.">
           <h4>${esc(a.role)}</h4>
           <div class="company">${esc(a.company)}${a.workMode ? ` · ${esc(a.workMode)}` : ''}</div>
           <div class="btn-row">${scoreBadge(a.probability)}${a.linkedVariantId ? '<span class="badge badge-green">CV linked</span>' : ''}${a.driftSeverity && a.driftSeverity !== 'none' ? `<span class="badge ${a.driftSeverity === 'high' ? 'badge-red' : 'badge-amber'}">Drift</span>` : ''}</div>
-        </div>`).join('') || '<small class="hint">Empty</small>'}
+        </div>`).join('') || '<small class="hint">Drop here</small>'}
     </div>`;
   }).join('')}</div>`;
-  el.querySelectorAll('[data-open-app]').forEach((c) => c.onclick = () => openAppDrawer(c.dataset.openApp));
+
+  const moveCardToStage = async (appId, targetStatus) => {
+    const appRec = state.applications.find((a) => a.id === appId);
+    if (!appRec || appRec.status === targetStatus) return;
+    const prevStatus = appRec.status;
+    appRec.status = targetStatus;
+    renderPipeline();
+    try {
+      await api(`/api/applications/${appId}`, { method: 'PATCH', body: JSON.stringify({ status: targetStatus }) });
+      toast(`Moved "${appRec.role}" → ${targetStatus}`);
+    } catch (err) {
+      appRec.status = prevStatus;
+      renderPipeline();
+      toast(err.message, true);
+    }
+  };
+
+  let draggedId = null;
+  el.querySelectorAll('.kanban-card').forEach((card) => {
+    card.onclick = () => openAppDrawer(card.dataset.openApp);
+    card.addEventListener('dragstart', (e) => {
+      draggedId = card.dataset.openApp;
+      card.classList.add('dragging');
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', draggedId);
+      }
+    });
+    card.addEventListener('dragend', () => {
+      draggedId = null;
+      card.classList.remove('dragging');
+      el.querySelectorAll('.kanban-col').forEach((c) => c.classList.remove('drag-over'));
+    });
+    card.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openAppDrawer(card.dataset.openApp);
+      } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        const idx = KANBAN_STATUSES.indexOf(card.dataset.cardStatus);
+        const nextIdx = idx + (e.key === 'ArrowRight' ? 1 : -1);
+        if (nextIdx >= 0 && nextIdx < KANBAN_STATUSES.length) {
+          moveCardToStage(card.dataset.openApp, KANBAN_STATUSES[nextIdx]);
+        }
+      }
+    });
+  });
+
+  el.querySelectorAll('[data-drop-status]').forEach((col) => {
+    col.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      col.classList.add('drag-over');
+    });
+    col.addEventListener('dragleave', () => col.classList.remove('drag-over'));
+    col.addEventListener('drop', (e) => {
+      e.preventDefault();
+      col.classList.remove('drag-over');
+      const id = draggedId || (e.dataTransfer && e.dataTransfer.getData('text/plain'));
+      if (id) moveCardToStage(id, col.dataset.dropStatus);
+    });
+  });
+}
+
+async function renderCalendarView(el) {
+  el.innerHTML = '<div class="card"><p class="hint">Loading interview schedule…</p></div>';
+  const { interviews } = await api('/api/interviews');
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  const dow = (start.getDay() + 6) % 7; // Monday = 0
+  start.setDate(start.getDate() - dow + (state.calWeekOffset || 0) * 7);
+
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(start);
+    d.setDate(start.getDate() + i);
+    return d;
+  });
+  const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const todayKey = dayKey(new Date());
+
+  const appById = new Map(state.applications.map((a) => [a.id, a]));
+  const scheduled = (interviews || [])
+    .filter((iv) => iv.scheduledAt)
+    .map((iv) => {
+      const s = new Date(iv.scheduledAt).getTime();
+      const dur = (Number(iv.durationMin) || 60) * 60_000;
+      return { ...iv, _start: s, _end: s + dur, _day: dayKey(new Date(s)) };
+    })
+    .filter((iv) => !Number.isNaN(iv._start))
+    .sort((a, b) => a._start - b._start);
+
+  // Detect overlapping interview rounds
+  const conflictIds = new Set();
+  for (let i = 0; i < scheduled.length; i += 1) {
+    for (let j = i + 1; j < scheduled.length; j += 1) {
+      if (scheduled[j]._start < scheduled[i]._end) {
+        conflictIds.add(scheduled[i].id);
+        conflictIds.add(scheduled[j].id);
+      }
+    }
+  }
+
+  const weekLabel = `${days[0].toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} – ${days[6].toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`;
+  el.innerHTML = `<div class="card">
+    <div class="cal-toolbar">
+      <div class="btn-row">
+        <button type="button" class="btn btn-sm btn-secondary" id="calPrev">← Prev</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="calToday">Today</button>
+        <button type="button" class="btn btn-sm btn-secondary" id="calNext">Next →</button>
+      </div>
+      <strong>${esc(weekLabel)}</strong>
+      <span class="hint" style="margin:0;">${conflictIds.size ? `<span class="badge badge-red">${conflictIds.size} overlapping conflict(s)</span>` : `${scheduled.length} scheduled round(s)`}</span>
+    </div>
+    <div class="cal-grid">${days.map((d) => {
+      const dk = dayKey(d);
+      const events = scheduled.filter((iv) => iv._day === dk);
+      return `<div class="cal-day${dk === todayKey ? ' today' : ''}">
+        <div class="cal-day-head"><span>${d.toLocaleDateString(undefined, { weekday: 'short' })}</span><span>${d.getDate()}</span></div>
+        ${events.map((ev) => {
+          const appRec = appById.get(ev.applicationId);
+          const tStr = new Date(ev._start).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          const isConflict = conflictIds.has(ev.id);
+          return `<div class="cal-event${isConflict ? ' conflict' : ''}" data-cal-app="${ev.applicationId}">
+            <strong>${esc(ev.roundName)}</strong>
+            <div>${esc(tStr)} · ${ev.durationMin || 60}m</div>
+            ${appRec ? `<div class="hint" style="margin:2px 0 0;">${esc(appRec.company)}</div>` : ''}
+            <div class="btn-row" style="margin-top:4px;gap:4px;">
+              ${isConflict ? '<span class="badge badge-red">Conflict</span>' : ''}
+              <button type="button" class="btn btn-sm btn-ghost" data-cal-ics="${ev.id}" style="padding:1px 6px;font-size:10.5px;">.ics</button>
+            </div>
+          </div>`;
+        }).join('') || '<span class="hint" style="font-size:11px;">Free</span>'}
+      </div>`;
+    }).join('')}</div>
+  </div>`;
+
+  $('calPrev').onclick = () => { state.calWeekOffset -= 1; renderCalendarView(el); };
+  $('calToday').onclick = () => { state.calWeekOffset = 0; renderCalendarView(el); };
+  $('calNext').onclick = () => { state.calWeekOffset += 1; renderCalendarView(el); };
+  el.querySelectorAll('[data-cal-ics]').forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      authDownload(`/api/interviews/${b.dataset.calIcs}/ics`, 'interview.ics');
+    };
+  });
+  el.querySelectorAll('[data-cal-app]').forEach((card) => {
+    card.onclick = () => openAppDrawer(card.dataset.calApp);
+  });
 }
 
 async function openAppDrawer(id) {
