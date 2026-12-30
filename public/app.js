@@ -1793,20 +1793,94 @@ async function loadLeads() {
   });
 }
 
-// ─── Contacts ────────────────────────────────────────────
+// ─── Contacts & Referral Outreach Hub ────────────────────
+function buildOutreachTemplates(contact, me = {}) {
+  const first = String(contact.name || 'there').split(/\s+/)[0];
+  const company = contact.company || 'your team';
+  const myName = me.name || '[Your Name]';
+  const myHeadline = me.headline || 'engineer';
+  const link = me.website || (me.social_links && me.social_links[0] ? `https://github.com/${me.social_links[0].username}` : '');
+  const linkLine = link ? `\nBackground: ${link}` : '';
+  return {
+    cold: `Hi ${first},\n\nI noticed the work ${company} is doing and wanted to reach out directly. I'm a ${myHeadline} with hands-on experience closely matching what your team builds.${linkLine}\n\nWould you be open to a quick 10-minute chat or pointing me to the right hiring manager?\n\nBest,\n${myName}`,
+    referral: `Hi ${first},\n\nHope your week is going well! I saw an open role at ${company} that lines up closely with my background as a ${myHeadline}. Before I apply cold, would you feel comfortable putting in a quick referral or sharing who owns the team?${linkLine}\n\nTotally understand if not — appreciate your time either way!\n\nBest,\n${myName}`,
+    followup: `Hi ${first},\n\nFollowing up briefly on my note about ${company}. I'm still very excited about the team and happy to send over a tailored CV or answer any quick questions.\n\nBest,\n${myName}`,
+    thankyou: `Hi ${first},\n\nThanks again for taking the time to speak with me today about ${company}. I enjoyed learning more about the role and how the team works — looking forward to next steps!\n\nBest,\n${myName}`,
+  };
+}
+
 async function loadContacts() {
   const q = $('contactSearch').value.trim();
   const { contacts } = await api(`/api/contacts${q ? `?q=${encodeURIComponent(q)}` : ''}`);
   state.contacts = contacts;
+  const REF_STATES = ['none', 'requested', 'referred', 'replied', 'declined'];
   $('contactsList').innerHTML = contacts.length
-    ? `<table><thead><tr><th>Name</th><th>Company</th><th>Title</th><th>Type</th><th>Referral</th><th>Email</th><th></th></tr></thead>
+    ? `<table><thead><tr><th>Name</th><th>Company</th><th>Title</th><th>Type</th><th>Outreach Status</th><th>Last Contact</th><th>Email</th><th>Actions</th></tr></thead>
       <tbody>${contacts.map((c) => `<tr>
         <td><strong>${esc(c.name)}</strong></td><td>${esc(c.company || '—')}</td><td>${esc(c.title || '—')}</td>
-        <td><span class="badge">${esc(c.relationship)}</span></td><td>${esc(c.referralStatus)}</td>
+        <td><span class="badge">${esc(c.relationship)}</span></td>
+        <td><select class="ref-sel" data-ref-id="${c.id}" aria-label="Outreach status for ${esc(c.name)}" style="width:auto;padding:3px 6px;font-size:12px;">${REF_STATES.map((st) => `<option value="${st}" ${c.referralStatus === st ? 'selected' : ''}>${st}</option>`).join('')}</select></td>
+        <td>${c.lastContactedAt ? fmtDate(c.lastContactedAt) : '—'}</td>
         <td>${esc(c.email || '—')}</td>
-        <td><button class="btn btn-sm btn-danger" data-del-c="${c.id}">×</button></td>
+        <td class="btn-row">
+          <button type="button" class="btn btn-sm btn-secondary" data-draft-c="${c.id}">Outreach</button>
+          <button type="button" class="btn btn-sm btn-danger" data-del-c="${c.id}">×</button>
+        </td>
       </tr>`).join('')}</tbody></table>`
     : '<p class="empty-state">No contacts yet. Track recruiters, hiring managers, and referral contacts here.</p>';
+
+  $('contactsList').querySelectorAll('[data-ref-id]').forEach((sel) => {
+    sel.onchange = async () => {
+      const id = sel.dataset.refId;
+      const patch = { referralStatus: sel.value };
+      if (['requested', 'replied', 'referred'].includes(sel.value)) {
+        patch.lastContactedAt = new Date().toISOString();
+      }
+      await api(`/api/contacts/${id}`, { method: 'PATCH', body: JSON.stringify(patch) });
+      toast(`Updated outreach status → ${sel.value}`);
+      loadContacts();
+    };
+  });
+  $('contactsList').querySelectorAll('[data-draft-c]').forEach((b) => {
+    b.onclick = async () => {
+      const c = state.contacts.find((x) => x.id === b.dataset.draftC);
+      if (!c) return;
+      if (!state.masterProfile) {
+        state.masterProfile = await api('/api/profile/master').catch(() => null);
+      }
+      const templates = buildOutreachTemplates(c, (state.masterProfile && state.masterProfile.data) || {});
+      openModal(`Outreach Templates — ${c.name}`, `
+        <div class="btn-row" style="margin-bottom:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm btn-secondary" data-tpl="cold">Cold DM</button>
+          <button type="button" class="btn btn-sm btn-secondary" data-tpl="referral">Referral Ask</button>
+          <button type="button" class="btn btn-sm btn-secondary" data-tpl="followup">7-Day Follow-up</button>
+          <button type="button" class="btn btn-sm btn-secondary" data-tpl="thankyou">Thank-You</button>
+        </div>
+        <textarea id="outreachTplText" rows="8" style="width:100%;">${esc(templates.referral)}</textarea>
+        <div class="btn-row" style="margin-top:10px;">
+          <button type="button" class="btn btn-primary" id="btnCopyMarkSent">Copy &amp; Mark Requested</button>
+          <button type="button" class="btn btn-secondary" id="btnCopyOnly">Copy Only</button>
+        </div>`, () => {
+        $('modalBody').querySelectorAll('[data-tpl]').forEach((tb) => {
+          tb.onclick = () => { $('outreachTplText').value = templates[tb.dataset.tpl]; };
+        });
+        $('btnCopyOnly').onclick = async () => {
+          await navigator.clipboard.writeText($('outreachTplText').value).catch(() => {});
+          toast('Outreach message copied!');
+        };
+        $('btnCopyMarkSent').onclick = async () => {
+          await navigator.clipboard.writeText($('outreachTplText').value).catch(() => {});
+          await api(`/api/contacts/${c.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ referralStatus: 'requested', lastContactedAt: new Date().toISOString() }),
+          });
+          toast('Copied & marked as requested ✓');
+          closeModal();
+          loadContacts();
+        };
+      });
+    };
+  });
   $('contactsList').querySelectorAll('[data-del-c]').forEach((b) => b.onclick = async () => {
     await api(`/api/contacts/${b.dataset.delC}`, { method: 'DELETE' }); loadContacts();
   });

@@ -13,3 +13,4 @@ Save jobs from LinkedIn, Greenhouse, Lever, Ashby, Indeed, Workday, or any publi
 2. Click the extension icon — Role, Company, URL, and a JD snippet auto-populate.
 3. Expand **HireOS Server Settings** once if your instance isn't on `http://localhost:3000` or uses `HIREOS_TOKEN`.
 4. Click **Save to Leads** or **Save to Applied**.
+5. On an application form (Greenhouse, Lever, Ashby, Workday, etc.), click **⚡ Autofill This Form** to fill blank Name, Email, Phone, Location, LinkedIn, GitHub, and Portfolio fields straight from your HireOS Master Profile (works with React controlled inputs).
