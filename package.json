@@ -1,6 +1,6 @@
 {
   "name": "hireos",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "Personal job search OS with SQLite persistence, multi-provider AI scoring, web dashboard, and editable multi-format ATS CV Studio",
   "main": "server.js",
   "engines": {
@@ -10,7 +10,8 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "build": "node scripts/build.js",
-    "check": "node --check server.js && node --check scripts/build.js && node --check lib/logger.js && node --check lib/csv.js && node --check lib/openapi.js && node --check lib/db.js && node --check lib/atsAnalyzer.js && node --check lib/cvEngine.js && node --check lib/docxExport.js && node --check lib/ai.js && node --check lib/portalSearch.js && node --check lib/resumeParser.js && node --check lib/jobImporter.js && node --check lib/atsRadar.js && node --check lib/intelligence.js && node --check lib/humanizer.js && node --check public/app.js && node --check public/sw.js",
+    "smoke": "node scripts/smoke.js",
+    "check": "node --check server.js && node --check scripts/build.js && node --check scripts/smoke.js && node --check lib/logger.js && node --check lib/csv.js && node --check lib/openapi.js && node --check lib/db.js && node --check lib/atsAnalyzer.js && node --check lib/cvEngine.js && node --check lib/docxExport.js && node --check lib/ai.js && node --check lib/portalSearch.js && node --check lib/resumeParser.js && node --check lib/jobImporter.js && node --check lib/atsRadar.js && node --check lib/intelligence.js && node --check lib/humanizer.js && node --check public/app.js && node --check public/sw.js",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format:check": "prettier --check .",

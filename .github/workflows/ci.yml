@@ -46,6 +46,5 @@ jobs:
           docker build -t hireos:ci .
           docker run -d --name hireos-ci-test -p 127.0.0.1:3099:3000 hireos:ci
           sleep 3
-          curl -fsS http://127.0.0.1:3099/health
-          curl -fsS http://127.0.0.1:3099/ready
+          BASE_URL=http://127.0.0.1:3099 npm run smoke
           docker rm -f hireos-ci-test
