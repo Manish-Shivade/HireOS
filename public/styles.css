@@ -968,12 +968,12 @@ body.layout-sidebar .container {
 }
 .reader-jd {
   margin-top: 14px;
-  padding-top: 14px;
+  padding: 14px 8px 4px 0;
   border-top: 1px solid var(--border);
   font-size: 14px;
-  line-height: 1.68;
+  line-height: 1.66;
   color: var(--text);
-  max-width: 78ch;
+  width: 100%;
 }
 .jd-heading {
   margin: 20px 0 8px;
