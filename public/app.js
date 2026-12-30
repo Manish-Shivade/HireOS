@@ -389,7 +389,7 @@ async function loadRadar() {
       <div class="job-pills">
         <span class="badge ${vCls}">${esc(j.verdict.toUpperCase())}</span>
         ${j.workMode ? `<span class="badge badge-blue">${esc(j.workMode)}</span>` : ''}
-        ${j.salaryRange ? `<span class="badge badge-green">${esc(j.salaryRange)}</span>` : ''}
+        ${cleanSalaryLabel(j.salaryRange) ? `<span class="badge badge-green">${esc(cleanSalaryLabel(j.salaryRange))}</span>` : ''}
         ${ageLabel ? `<span class="badge">${esc(ageLabel)}</span>` : ''}
         <span class="badge">${esc(j.ats)}</span>
         ${openBadge}
@@ -427,6 +427,89 @@ function renderHiddenCompanies() {
   });
 }
 
+function cleanSalaryLabel(raw) {
+  if (!raw) return '';
+  const s = String(raw).trim();
+  // Hide bogus tiny stipend captures like "$500" or "$230" that leaked from old scans
+  if (/^[$£€]\s?\d{1,3}$/.test(s)) return '';
+  return s;
+}
+
+function decodeEntitiesClient(str) {
+  const txt = document.createElement('textarea');
+  txt.innerHTML = String(str || '');
+  return txt.value;
+}
+
+const JD_HEADING_RE = /^(?:about(?:\s+(?:us|the\s+role|the\s+team|the\s+company|you|[a-z0-9&.'-]{2,28}))?|what\s+you(?:'ll|’ll|\s+will)\s+(?:do|own|bring|need|build|get)|key\s+(?:responsibilities|qualifications|requirements|skills)|responsibilities|requirements|required(?:\s+qualifications|\s+skills)?|qualifications|preferred(?:\s+qualifications|\s+skills)?|nice\s+to\s+have|bonus(?:\s+points)?|who\s+you\s+are|benefits(?:\s+&\s+perks)?|perks(?:\s+&\s+benefits)?|compensation(?:\s+&\s+benefits)?|salary(?:\s+range)?|available\s+locations?|location(?:s)?|application\s+deadline|how\s+we\s+work|interview\s+process|why\s+(?:join|us|[a-z0-9]{2,20})|the\s+role|the\s+team|your\s+impact|our\s+(?:mission|culture|values|stack)|tech\s+stack|equal\s+opportunity(?:\s+employer)?|diversity\s+&\s+inclusion):?$/i;
+
+function formatInlineMeta(text) {
+  const safe = esc(text);
+  // Highlight leading short metadata labels like "Application Deadline:", "Location:", "Salary:", "Reports to:"
+  return safe.replace(
+    /^((?:Application Deadline|Location|Locations|Salary|Compensation|Base Salary|Experience|Reports to|Team|Department|Work Mode|Schedule|Employment Type|Visa Sponsorship|Tech Stack):)(\s+)/i,
+    '<strong class="jd-meta-label">$1</strong>$2'
+  );
+}
+
+function formatJobDescriptionHtml(raw) {
+  if (!raw) return '<span class="hint">No description snippet returned by the ATS board — click Open Original to read the full posting.</span>';
+  // Decode HTML entities first so even already-saved Greenhouse double-escaped rows render cleanly!
+  let s = String(raw);
+  if (/&lt;|&gt;|&nbsp;|&amp;|<[a-z!/]/i.test(s)) {
+    s = decodeEntitiesClient(decodeEntitiesClient(s));
+    s = s
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/<style[\s\S]*?<\/style>/gi, '')
+      .replace(/<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi, '\n\n##HEAD##$2\n')
+      .replace(/<li[^>]*>/gi, '\n• ')
+      .replace(/<(?:br|\/p|\/div|\/li|\/ul|\/ol)\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, '');
+    s = decodeEntitiesClient(s);
+  }
+  s = s.replace(/\u00a0/g, ' ').replace(/[ \t]{2,}/g, ' ').replace(/\r/g, '');
+  const lines = s.split('\n').map((l) => l.trim()).filter(Boolean);
+
+  const out = [];
+  let inList = false;
+  const closeList = () => {
+    if (inList) { out.push('</ul>'); inList = false; }
+  };
+
+  for (const rawLine of lines) {
+    let line = rawLine;
+    const forcedHeading = line.startsWith('##HEAD##');
+    if (forcedHeading) line = line.replace(/^##HEAD##/, '').trim();
+    if (!line || line === '•') continue;
+
+    // Bullet item
+    if (/^(?:•|-|\*)\s+/.test(line)) {
+      const content = line.replace(/^(?:•|-|\*)\s+/, '');
+      if (!inList) { out.push('<ul class="jd-list">'); inList = true; }
+      out.push(`<li>${formatInlineMeta(content)}</li>`);
+      continue;
+    }
+
+    closeList();
+
+    const cleanHead = line.replace(/:$/, '').trim();
+    const isShortTitle =
+      cleanHead.length >= 4 &&
+      cleanHead.length <= 44 &&
+      !/[.!?,;]$/.test(cleanHead) &&
+      JD_HEADING_RE.test(cleanHead);
+
+    if (forcedHeading || isShortTitle) {
+      out.push(`<h4 class="jd-heading">${esc(cleanHead)}</h4>`);
+      continue;
+    }
+
+    out.push(`<p class="jd-para">${formatInlineMeta(line)}</p>`);
+  }
+  closeList();
+  return out.join('\n');
+}
+
 function renderRadarReader(j) {
   const pane = $('radarReaderPane');
   if (!pane) return;
@@ -436,27 +519,28 @@ function renderRadarReader(j) {
   }
   const vCls = j.verdict === 'apply' ? 'badge-green' : j.verdict === 'skip' ? 'badge-red' : 'badge-amber';
   const ageLabel = j.ageDays === null ? '' : (j.ageDays === 0 ? 'Posted today' : `Posted ${j.ageDays}d ago`);
+  const sal = cleanSalaryLabel(j.salaryRange);
   pane.innerHTML = `
     <div class="job-card-head" style="margin-bottom:10px;">
       <div class="company-avatar" style="background:${avatarColor(j.company)};width:44px;height:44px;font-size:15px;">${esc(companyInitials(j.company))}</div>
       <div style="min-width:0;flex:1;">
-        <h3 style="margin:0;font-size:18px;">${esc(j.role)}</h3>
-        <div class="hint" style="margin:2px 0 0;"><strong>${esc(j.company)}</strong>${j.location ? ` · ${esc(j.location)}` : ''}${j.department ? ` · ${esc(j.department)}` : ''}</div>
+        <h3 style="margin:0;font-size:20px;letter-spacing:-0.015em;">${esc(j.role)}</h3>
+        <div class="hint" style="margin:3px 0 0;font-size:13px;"><strong>${esc(j.company)}</strong>${j.location ? ` · ${esc(j.location)}` : ''}${j.department ? ` · ${esc(j.department)}` : ''}</div>
       </div>
       <div class="job-fit-pill">
-        <div class="fit-big" style="font-size:20px;color:var(${j.verdict === 'apply' ? '--green' : j.verdict === 'skip' ? '--red' : '--amber'});">${j.fitScore}%</div>
+        <div class="fit-big" style="font-size:22px;color:var(${j.verdict === 'apply' ? '--green' : j.verdict === 'skip' ? '--red' : '--amber'});">${j.fitScore}%</div>
         <div class="fit-sub">${'★'.repeat(j.fitRating)}${'☆'.repeat(5 - j.fitRating)}</div>
       </div>
     </div>
     <div class="job-pills" style="margin-bottom:12px;">
       <span class="badge ${vCls}">${esc(j.verdict.toUpperCase())}</span>
       ${j.workMode ? `<span class="badge badge-blue">${esc(j.workMode)}</span>` : ''}
-      ${j.salaryRange ? `<span class="badge badge-green">${esc(j.salaryRange)}</span>` : ''}
+      ${sal ? `<span class="badge badge-green">${esc(sal)}</span>` : ''}
       ${ageLabel ? `<span class="badge">${esc(ageLabel)}</span>` : ''}
       <span class="badge">${esc(j.ats)}</span>
       ${j.isOpen === true ? '<span class="badge badge-green">Live</span>' : j.isOpen === false ? '<span class="badge badge-red">Closed</span>' : ''}
     </div>
-    <div class="btn-row" style="margin-bottom:8px;flex-wrap:wrap;">
+    <div class="btn-row" style="margin-bottom:10px;flex-wrap:wrap;">
       <button type="button" class="btn btn-sm btn-primary" id="rrTailor">Tailor CV in Studio</button>
       <button type="button" class="btn btn-sm btn-secondary" id="rrApply">Mark Applied</button>
       <button type="button" class="btn btn-sm btn-secondary" id="rrSave">${j.triageStatus === 'saved' ? 'Saved ★' : 'Save Lead'}</button>
@@ -465,7 +549,7 @@ function renderRadarReader(j) {
       <button type="button" class="btn btn-sm btn-ghost" id="rrSkip">Skip</button>
       <button type="button" class="btn btn-sm btn-ghost" id="rrHide" title="Hide all jobs from ${esc(j.company)}">Hide Co.</button>
     </div>
-    <div class="reader-jd">${j.jobDescription ? esc(j.jobDescription) : '<span class="hint">No description snippet returned by the ATS board — click Open Original to read the full posting.</span>'}</div>`;
+    <div class="reader-jd">${formatJobDescriptionHtml(j.jobDescription)}</div>`;
 
   $('rrTailor').onclick = () => {
     switchView('studio'); switchStudioTab('generate');

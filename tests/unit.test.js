@@ -254,3 +254,33 @@ test('openapi: builds OpenAPI 3.1 spec and offline HTML docs', () => {
   assert.ok(html.includes('HireOS API Docs'));
   assert.ok(html.includes('/api/applications'));
 });
+
+test('atsRadar: strips double-escaped Greenhouse HTML and ignores tiny stipend numbers', () => {
+  const escaped = normalizeGreenhouseJobs({
+    jobs: [{
+      id: 99,
+      title: 'SRE Edge',
+      location: { name: 'Hybrid' },
+      content: '&lt;div class=&quot;content-intro&quot;&gt;&lt;h3&gt;About Us&lt;/h3&gt;&lt;p&gt;We offer a $500 wellness stipend.&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Kubernetes&lt;/li&gt;&lt;/ul&gt;&lt;/div&gt;',
+      updated_at: new Date().toISOString(),
+      absolute_url: 'https://boards.greenhouse.io/cf/jobs/99',
+    }],
+  }, { name: 'Cloudflare', slug: 'cloudflare' });
+  assert.ok(!escaped[0].jobDescription.includes('<div'));
+  assert.ok(!escaped[0].jobDescription.includes('<h3>'));
+  assert.ok(escaped[0].jobDescription.includes('About Us'));
+  assert.ok(escaped[0].jobDescription.includes('• Kubernetes'));
+  assert.equal(escaped[0].salaryRange, null);
+
+  const withRealSal = normalizeGreenhouseJobs({
+    jobs: [{
+      id: 100,
+      title: 'SRE',
+      location: { name: 'Remote' },
+      content: '<p>Compensation: $174,000 - $240,000 plus $500 stipend.</p>',
+      updated_at: new Date().toISOString(),
+      absolute_url: 'https://boards.greenhouse.io/cf/jobs/100',
+    }],
+  }, { name: 'Cloudflare', slug: 'cloudflare' });
+  assert.ok(withRealSal[0].salaryRange.includes('174,000'));
+});
