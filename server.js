@@ -33,6 +33,7 @@ const { scanRadarCompanies, checkJobLiveness, computeFitScore } = require('./lib
 const { humanizeProfileSmart, computeHumanScore } = require('./lib/humanizer');
 const {
   auditCvLandminesSmart,
+  auditCvLandmines,
   buildDefenseCheatSheetMarkdown,
   buildDefenseCheatSheetHtml,
   buildAnonymizedShareCardSvg,
@@ -224,7 +225,13 @@ function createApp(options = {}) {
   });
 
   app.use('/api', (req, res, next) => {
-    if (req.path === '/info' || req.path === '/auth/check' || req.path === '/openapi.json' || req.path === '/docs') return next();
+    if (
+      req.path === '/info' ||
+      req.path === '/auth/check' ||
+      req.path === '/openapi.json' ||
+      req.path === '/docs' ||
+      req.path === '/public/audit'
+    ) return next();
     if (!authToken) return next();
     const authHeader = req.get('authorization') || '';
     const bearer = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
@@ -255,6 +262,38 @@ function createApp(options = {}) {
       themesCount: AVAILABLE_THEMES.length,
       strategiesCount: VARIANT_STRATEGIES.length,
     });
+  });
+
+  app.post('/api/public/audit', aiRateLimit, (req, res) => {
+    const rawText = req.body && typeof req.body.text === 'string' ? req.body.text.trim() : '';
+    if (!rawText) return res.status(400).json({ error: 'Resume text is required.' });
+    if (rawText.length > 60_000) return res.status(413).json({ error: 'Resume text too long (max 60k chars).' });
+    const jd = req.body && typeof req.body.jobDescription === 'string' ? req.body.jobDescription : '';
+
+    // Lightweight deterministic text -> profile struct (zero DB writes, zero PII stored, zero AI cost)
+    const lines = rawText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const skills = [];
+    const highlights = [];
+    for (const line of lines) {
+      if (/^skills\s*[:-]/i.test(line)) {
+        skills.push({ label: 'Skills', details: line.replace(/^skills\s*[:-]\s*/i, '') });
+      } else if (/^[-•*]\s+/.test(line) || line.length >= 45) {
+        highlights.push(line.replace(/^[-•*]\s+/, ''));
+      }
+    }
+    const syntheticProfile = {
+      name: '',
+      skills,
+      experience: highlights.length ? [{ company: '', position: '', highlights: highlights.slice(0, 40) }] : [],
+    };
+    const audit = auditCvLandmines(syntheticProfile, jd, { mode: 'candidate' });
+    const shareCardSvg = buildAnonymizedShareCardSvg(syntheticProfile, audit);
+    return res.json({ audit, shareCardSvg });
+  });
+
+  app.get('/audit', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.sendFile(path.join(publicDir, 'audit.html'));
   });
 
   app.get('/api/openapi.json', (req, res) => {
@@ -1547,6 +1586,43 @@ function createApp(options = {}) {
     return res.json(summary);
   });
 
+  const autoScanHours = Number(options.autoScanHours !== undefined ? options.autoScanHours : process.env.RADAR_AUTO_SCAN_HOURS || 0);
+  const autoScanState = {
+    enabled: Number.isFinite(autoScanHours) && autoScanHours > 0,
+    intervalHours: Number.isFinite(autoScanHours) && autoScanHours > 0 ? autoScanHours : 0,
+    running: false,
+    lastRunAt: null,
+    lastFoundJobs: 0,
+    nextRunAt: null,
+  };
+  let autoScanTimer = null;
+  if (autoScanState.enabled) {
+    const intervalMs = autoScanState.intervalHours * 3600_000;
+    autoScanState.nextRunAt = new Date(Date.now() + intervalMs).toISOString();
+    autoScanTimer = setInterval(async () => {
+      if (autoScanState.running) return;
+      const companies = store.listRadarCompanies();
+      if (!companies.length) return;
+      autoScanState.running = true;
+      try {
+        const summary = await executeRadarScan(companies, {});
+        autoScanState.lastRunAt = new Date().toISOString();
+        autoScanState.lastFoundJobs = summary.foundJobs;
+        autoScanState.nextRunAt = new Date(Date.now() + intervalMs).toISOString();
+        logger.info({ scanned: summary.scannedCompanies, found: summary.foundJobs, newJobs: summary.newJobs }, 'Scheduled radar auto-scan completed');
+      } catch (err) {
+        logger.warn({ err: err.message }, 'Scheduled radar auto-scan failed');
+      } finally {
+        autoScanState.running = false;
+      }
+    }, intervalMs);
+    autoScanTimer.unref();
+  }
+
+  app.get('/api/radar/schedule', (req, res) => {
+    res.json(autoScanState);
+  });
+
   app.get('/api/radar/scan/:jobId', (req, res) => {
     const job = radarScanJobs.get(req.params.jobId);
     if (!job) return res.status(404).json({ error: 'Radar scan job not found' });
@@ -2077,12 +2153,19 @@ function createApp(options = {}) {
     return res.status(500).json({ error: 'Internal server error', requestId: req.id });
   });
 
-  return { app, store, logger };
+  return {
+    app,
+    store,
+    logger,
+    stopTimers: () => {
+      if (autoScanTimer) clearInterval(autoScanTimer);
+    },
+  };
 }
 
 if (require.main === module) {
   const PORT = process.env.PORT || 3000;
-  const { app, store, logger } = createApp();
+  const { app, store, logger, stopTimers } = createApp();
   const server = app.listen(PORT, '0.0.0.0', () => {
     logger.info({ port: Number(PORT), version: PKG_VERSION, env: process.env.NODE_ENV || 'development' }, 'HireOS server started');
     if ((process.env.NODE_ENV || '') === 'production' && !(process.env.HIREOS_TOKEN || '').trim()) {
@@ -2092,6 +2175,7 @@ if (require.main === module) {
 
   function shutdown(signal) {
     logger.info({ signal }, 'Shutdown signal received, closing server cleanly');
+    if (stopTimers) stopTimers();
     server.close(() => {
       try { store.close(); } catch { /* already closed */ }
       process.exit(0);

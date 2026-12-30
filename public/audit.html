@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Free CV Landmine Check — HireOS</title>
+  <meta name="description" content="Audit your resume before sending it. Find duplicate metrics, orphaned buzzwords, inflated ownership, and the exact interviewer trap questions — 100% deterministic, zero data stored." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%232563eb'/%3E%3Ctext x='50%25' y='55%25' text-anchor='middle' fill='white' font-family='system-ui,sans-serif' font-size='26' font-weight='800'%3EHO%3C/text%3E%3C/svg%3E" />
+  <style>
+    :root { --bg:#080d1a; --card:#10182b; --alt:#16223b; --text:#e2e8f0; --muted:#94a3b8; --border:#243352; --primary:#3b82f6; --red:#ef4444; --amber:#f59e0b; --green:#10b981; }
+    @media (prefers-color-scheme: light) {
+      :root { --bg:#e6ebf3; --card:#ffffff; --alt:#f1f5f9; --text:#0f172a; --muted:#475569; --border:#cbd5e1; --primary:#2563eb; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
+    main { max-width: 920px; margin: 0 auto; padding: 28px 16px 64px; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 18px; }
+    h1 { margin: 0; font-size: 28px; letter-spacing: -0.02em; }
+    .sub { color: var(--muted); font-size: 14px; margin: 4px 0 0; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; margin-bottom: 14px; }
+    label { display: block; font-size: 12.5px; font-weight: 700; margin-bottom: 6px; }
+    textarea { width: 100%; border-radius: 10px; border: 1px solid var(--border); background: var(--alt); color: var(--text); padding: 10px 12px; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+    .btn { padding: 9px 16px; border-radius: 9px; border: 1px solid transparent; font-weight: 700; font-size: 13.5px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-secondary { background: var(--alt); border-color: var(--border); color: var(--text); }
+    .badge { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 800; }
+    .Critical, .High { background: color-mix(in srgb, var(--red) 18%, transparent); color: var(--red); }
+    .Moderate { background: color-mix(in srgb, var(--amber) 18%, transparent); color: var(--amber); }
+    .Low { background: color-mix(in srgb, var(--green) 18%, transparent); color: var(--green); }
+    .lm { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin-top: 10px; background: var(--alt); }
+    .lm h3 { margin: 0 0 6px; font-size: 14.5px; }
+    .trap { padding: 8px 10px; border-left: 3px solid var(--red); background: var(--card); border-radius: 6px; margin: 8px 0; font-size: 13px; }
+    .hidden { display: none !important; }
+    .err { color: var(--red); font-size: 13px; margin-top: 8px; }
+    ul { margin: 6px 0; padding-left: 18px; font-size: 13px; }
+    img.share-svg { width: 100%; border-radius: 10px; border: 1px solid var(--border); margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>Free CV Landmine Check</h1>
+        <p class="sub">Expose duplicate metrics, orphaned buzzwords &amp; trap questions interviewers will ask — <strong>nothing is saved or sent to third parties.</strong></p>
+      </div>
+      <a class="btn btn-secondary" href="/">Open Full HireOS →</a>
+    </header>
+
+    <div class="card">
+      <label for="cvText">Paste Your Resume Text</label>
+      <textarea id="cvText" rows="9" placeholder="Skills: AWS, Kubernetes, Terraform, Kafka, Ansible&#10;&#10;Experience:&#10;Senior Cloud Engineer — ExampleCorp&#10;- Managed EKS clusters running microservices...&#10;- Increased team productivity by 25% and reduced escalations by 20%..."></textarea>
+      <label for="jdText" style="margin-top:12px;">Target Job Description (optional)</label>
+      <textarea id="jdText" rows="4" placeholder="Paste the job description to flag JD-specific gaps…"></textarea>
+      <div class="row">
+        <button type="button" class="btn btn-primary" id="btnRun">Audit My CV Now</button>
+        <button type="button" class="btn btn-secondary" id="btnSample">Load Bluff-Heavy Sample</button>
+        <span class="sub" style="margin:0;">Deterministic · Zero signup · Zero PII stored</span>
+      </div>
+      <div id="errBox" class="err hidden"></div>
+    </div>
+
+    <div id="results" class="hidden">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <h2 style="margin:0;font-size:20px;">Audit Summary</h2>
+          <span id="riskBadge" class="badge"></span>
+        </div>
+        <p id="execSummary" class="sub" style="margin-top:8px;color:var(--text);"></p>
+        <div id="landminesList"></div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <h2 style="margin:0;font-size:18px;">Anonymized Share Card (Zero PII)</h2>
+          <button type="button" class="btn btn-secondary" id="btnDownloadSvg">Download SVG</button>
+        </div>
+        <img id="shareImg" class="share-svg" alt="Anonymized CV bluff-risk share card" />
+        <div class="row" style="margin-top:14px;">
+          <a class="btn btn-primary" href="/">Fix &amp; Humanize This CV in HireOS →</a>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    'use strict';
+    const $ = (id) => document.getElementById(id);
+    const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    let lastSvg = '';
+
+    $('btnSample').onclick = () => {
+      $('cvText').value = [
+        'Skills: AWS (Advanced), Kubernetes, Terraform, Ansible, Prometheus, Grafana, Kafka',
+        '',
+        'Linux Engineer — OldCorp',
+        '- Trained new hires, improving team productivity by 25% and reducing senior escalations by 20%.',
+        '- Performed manual migration of more than 1000+ websites to new WHM/cPanel servers.',
+        '',
+        'Cloud Engineer — NewCorp',
+        '- Wrote training guide, increasing team productivity by 25% and reducing senior engineer intervention by 20%.',
+        '- Managed and maintained EKS clusters running containerized microservices.',
+        '- Managed AWS infrastructure across Dev, Test, and Staging using Terraform modules.',
+      ].join('\n');
+      $('jdText').value = 'Senior DevOps Engineer requiring Kubernetes EKS, Terraform, Prometheus, Grafana, Ansible, and Kafka.';
+    };
+
+    $('btnDownloadSvg').onclick = () => {
+      if (!lastSvg) return;
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([lastSvg], { type: 'image/svg+xml' }));
+      a.download = 'hireos-bluff-risk-card.svg';
+      a.click();
+    };
+
+    $('btnRun').onclick = async () => {
+      $('errBox').classList.add('hidden');
+      const text = $('cvText').value.trim();
+      if (!text) {
+        $('errBox').textContent = 'Paste your resume text first (or click Load Bluff-Heavy Sample).';
+        $('errBox').classList.remove('hidden');
+        return;
+      }
+      const btn = $('btnRun');
+      btn.disabled = true; btn.textContent = 'Auditing…';
+      try {
+        const res = await fetch('/api/public/audit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, jobDescription: $('jdText').value.trim() }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Audit failed');
+        const audit = data.audit;
+        $('riskBadge').textContent = `${audit.overall_bluff_risk} Bluff Risk (${audit.riskScore}/100)`;
+        $('riskBadge').className = `badge ${audit.overall_bluff_risk}`;
+        $('execSummary').textContent = audit.executive_summary;
+        $('landminesList').innerHTML = (audit.landmines || []).length
+          ? audit.landmines.map((l) => `
+            <div class="lm">
+              <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <h3>#${l.id} ${esc(l.category)}</h3>
+                <span class="badge ${esc(l.risk_level)}">${esc(l.risk_level)}</span>
+              </div>
+              <div class="sub"><strong>Flagged:</strong> ${esc(l.flagged_claim)}</div>
+              <div class="sub" style="margin-top:4px;">${esc(l.why_it_is_a_trap)}</div>
+              <div class="trap"><strong>Trap Question:</strong> ${esc(l.interviewer_trap_question)}</div>
+              ${(l.what_a_good_answer_requires || []).length ? `<ul>${l.what_a_good_answer_requires.map((q) => `<li>${esc(q)}</li>`).join('')}</ul>` : ''}
+            </div>`).join('')
+          : '<p class="sub">No major landmines flagged — nice clean, evidence-backed CV!</p>';
+        lastSvg = data.shareCardSvg || '';
+        if (lastSvg) {
+          $('shareImg').src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(lastSvg);
+        }
+        $('results').classList.remove('hidden');
+        $('results').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } catch (err) {
+        $('errBox').textContent = err.message;
+        $('errBox').classList.remove('hidden');
+      } finally {
+        btn.disabled = false; btn.textContent = 'Audit My CV Now';
+      }
+    };
+  </script>
+</body>
+</html>

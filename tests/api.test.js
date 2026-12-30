@@ -1129,3 +1129,26 @@ test('curated ATS pack loader, saved job alerts with match counts, and GDPR data
     await srv.close();
   }
 });
+
+test('public zero-PII /audit tool, /api/public/audit, and radar auto-scan schedule status', async () => {
+  const srv = await startTestServer();
+  try {
+    const page = await srv.req('GET', '/audit');
+    assert.equal(page.status, 200);
+    assert.ok(page.text.includes('Free CV Landmine Check'));
+
+    const res = await srv.req('POST', '/api/public/audit', {
+      text: 'Skills: AWS, Kubernetes, Kafka, Ansible\n- Increased team productivity by 25% and reduced escalations by 20%.\n- Improved team productivity by 25% and reduced intervention by 20%.',
+      jobDescription: 'Need Kafka and Ansible.',
+    });
+    assert.equal(res.status, 200);
+    assert.ok(res.json.audit.landmines.length >= 1);
+    assert.ok(res.json.shareCardSvg.includes('<svg'));
+
+    const sched = await srv.req('GET', '/api/radar/schedule');
+    assert.equal(sched.status, 200);
+    assert.equal(typeof sched.json.enabled, 'boolean');
+  } finally {
+    await srv.close();
+  }
+});
