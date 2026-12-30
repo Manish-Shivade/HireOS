@@ -919,3 +919,24 @@ body.layout-sidebar .container {
   line-height: 1;
 }
 .skill-chip button:hover { color: var(--red); }
+
+.toast-action {
+  margin-left: 10px;
+  padding: 2px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-weight: 700;
+  font-size: 12px;
+  cursor: pointer;
+}
+.toast-action:hover { background: rgba(255, 255, 255, 0.28); }
+.svg-chart-wrap {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-alt, var(--bg));
+}
+.svg-chart-wrap svg { width: 100%; height: auto; display: block; }

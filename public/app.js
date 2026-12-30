@@ -32,13 +32,25 @@ function $(id) { return document.getElementById(id); }
 function esc(v) {
   return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
-function toast(msg, isErr = false) {
+function toast(msg, isErr = false, opts = null) {
   const el = $('toast');
   el.textContent = msg;
+  if (opts && opts.actionLabel && typeof opts.onAction === 'function') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-action';
+    btn.textContent = opts.actionLabel;
+    btn.onclick = () => {
+      el.classList.add('hidden');
+      clearTimeout(toast._t);
+      opts.onAction();
+    };
+    el.appendChild(btn);
+  }
   el.style.background = isErr ? '#991b1b' : '#0f172a';
   el.classList.remove('hidden');
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => el.classList.add('hidden'), 3200);
+  toast._t = setTimeout(() => el.classList.add('hidden'), (opts && opts.duration) || 3200);
 }
 
 // Lightweight in-memory GET cache (15s TTL) + in-flight request deduplication
@@ -1181,11 +1193,37 @@ async function openAppDrawer(id) {
     openAppDrawer(id);
   };
   $('dwDelete').onclick = async () => {
-    if (!confirm('Delete this application permanently?')) return;
+    const snapshot = {
+      company: a.company,
+      role: a.role,
+      url: a.url,
+      source: a.source,
+      location: a.location,
+      workMode: a.workMode,
+      salaryRange: a.salaryRange,
+      priority: a.priority,
+      tags: a.tags,
+      notes: a.notes,
+      companyNotes: a.companyNotes,
+      jobDescription: a.jobDescription,
+      status: a.status,
+      followUpDate: a.followUpDate,
+      skipScore: true,
+    };
     await api(`/api/applications/${id}`, { method: 'DELETE' });
     $('drawer').classList.add('hidden');
-    toast('Application deleted');
     loadPipeline();
+    toast(`Deleted "${a.role}" at ${a.company}`, false, {
+      actionLabel: 'Undo',
+      duration: 7000,
+      onAction: async () => {
+        try {
+          await api('/api/applications', { method: 'POST', body: JSON.stringify(snapshot) });
+          toast('Application restored ✓');
+          loadPipeline();
+        } catch (err) { toast(err.message, true); }
+      },
+    });
   };
   $('dwTailorCv').onclick = () => {
     $('drawer').classList.add('hidden');
@@ -1249,17 +1287,59 @@ async function openAppDrawer(id) {
   });
 }
 
+function renderHorizontalBarSvg(title, items, unit = '') {
+  if (!items.length) return '';
+  const maxVal = Math.max(1, ...items.map((x) => x.value));
+  const rowH = 26;
+  const labelW = 115;
+  const chartW = 280;
+  const valW = 54;
+  const totalW = labelW + chartW + valW;
+  const totalH = items.length * rowH + 6;
+  const rows = items.map((item, idx) => {
+    const y = idx * rowH + 4;
+    const barW = Math.max(2, Math.round((item.value / maxVal) * chartW));
+    const safeLabel = esc(String(item.label).slice(0, 18));
+    return `<g transform="translate(0,${y})">
+      <text x="0" y="14" font-size="11.5" fill="var(--text)" font-weight="600">${safeLabel}</text>
+      <rect x="${labelW}" y="4" width="${chartW}" height="14" rx="4" fill="var(--border)" opacity="0.45"></rect>
+      <rect x="${labelW}" y="4" width="${barW}" height="14" rx="4" fill="${item.color || 'var(--primary)'}"></rect>
+      <text x="${labelW + chartW + 8}" y="14" font-size="11" fill="var(--muted)" font-weight="600">${esc(`${item.value}${unit}`)}</text>
+    </g>`;
+  }).join('');
+  return `<div class="svg-chart-wrap"><div class="hint" style="margin:0 0 6px;font-weight:700;">${esc(title)}</div><svg viewBox="0 0 ${totalW} ${totalH}" role="img" aria-label="${esc(title)}">${rows}</svg></div>`;
+}
+
 // ─── Unique Career Insights ──────────────────────────────
 async function loadInsights() {
-  const [roi, ghost, aut, brief] = await Promise.all([
+  const [roi, ghost, aut, brief, stats] = await Promise.all([
     api('/api/intelligence/roi'),
     api('/api/intelligence/ghost-rates'),
     api('/api/autopsies'),
     api('/api/intelligence/offer-brief'),
+    api('/api/stats'),
   ]);
+
+  const funnel = stats.funnel || {};
+  const funnelChart = renderHorizontalBarSvg('Application Funnel', [
+    { label: 'Applied', value: funnel.applied || 0, color: '#3b82f6' },
+    { label: 'Screening', value: funnel.screening || 0, color: '#6366f1' },
+    { label: 'Interviewing', value: funnel.interviewing || 0, color: '#8b5cf6' },
+    { label: 'Final', value: funnel.final || 0, color: '#f59e0b' },
+    { label: 'Offer', value: funnel.offer || 0, color: '#10b981' },
+  ]);
+  const roiChart = roi.bySource.length
+    ? renderHorizontalBarSvg('Callback Rate by Source', roi.bySource.slice(0, 6).map((r) => ({
+      label: r.key,
+      value: r.callbackRatePct || 0,
+      color: r.callbackRatePct >= 20 ? '#10b981' : '#3b82f6',
+    })), '%')
+    : '';
 
   $('roiBox').innerHTML = `
     ${roi.lowSample ? `<div class="warning-box"><strong>Low Sample Guardrail:</strong> ${esc(roi.confidenceNote)}</div>` : `<div class="insights-box">${(roi.insights || []).map((i) => `<div>• ${esc(i)}</div>`).join('')}</div>`}
+    ${funnelChart}
+    ${roiChart}
     <p class="hint"><strong>Total logged effort:</strong> ${roi.totalHoursSpent} hrs across ${roi.totalApplications} application(s)</p>
     <h4 style="margin:8px 0 4px;font-size:12.5px;">By Source</h4>
     ${roi.bySource.length ? `<table><thead><tr><th>Source</th><th>Apps</th><th>Hrs</th><th>Callback</th><th>/Hr</th></tr></thead><tbody>${roi.bySource.map((r) => `<tr><td>${esc(r.key)}${r.lowSample ? ' <small class="hint">(n&lt;30)</small>' : ''}</td><td>${r.applied}</td><td>${r.hours}</td><td>${r.callbackRatePct}%</td><td>${r.callbacksPerHour}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">No data yet.</p>'}
@@ -1454,8 +1534,38 @@ async function loadLeads() {
     toast('Loaded lead JD into CV Studio');
   });
   el.querySelectorAll('[data-del-lead]').forEach((b) => b.onclick = async () => {
-    await api(`/api/leads/${b.dataset.delLead}`, { method: 'DELETE' });
+    const id = b.dataset.delLead;
+    const snap = state.leads.find((x) => x.id === id);
+    await api(`/api/leads/${id}`, { method: 'DELETE' });
     loadLeads();
+    if (snap) {
+      toast(`Deleted lead "${snap.role}"`, false, {
+        actionLabel: 'Undo',
+        duration: 7000,
+        onAction: async () => {
+          try {
+            await api('/api/leads', {
+              method: 'POST',
+              body: JSON.stringify({
+                company: snap.company,
+                role: snap.role,
+                url: snap.url,
+                source: snap.source,
+                location: snap.location,
+                workMode: snap.workMode,
+                salaryRange: snap.salaryRange,
+                priority: snap.priority,
+                notes: snap.notes,
+                jobDescription: snap.jobDescription,
+                status: snap.status,
+              }),
+            });
+            toast('Lead restored ✓');
+            loadLeads();
+          } catch (err) { toast(err.message, true); }
+        },
+      });
+    }
   });
 }
 
@@ -2156,6 +2266,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!data.name) { toast('Please enter your full name first.', true); return; }
     const saved = await api('/api/profile/master', { method: 'PUT', body: JSON.stringify({ data }) });
     localStorage.removeItem('hireos_master_draft');
+    const dbBadge = $('mpDraftBadge');
+    if (dbBadge) dbBadge.textContent = `Saved to DB ✓ ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
     state.masterProfile = saved;
     renderMasterStatusStrip(saved);
     toast('Master profile saved! You can edit & re-save anytime.');
@@ -2720,6 +2832,8 @@ document.addEventListener('DOMContentLoaded', async () => {
           const draft = collectMasterForm();
           if (draft.name || draft.email || (draft.skills || []).length) {
             localStorage.setItem('hireos_master_draft', JSON.stringify(draft));
+            const badge = $('mpDraftBadge');
+            if (badge) badge.textContent = `Draft autosaved locally ✓ ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
           }
         } catch { /* ignore quota errors */ }
       }, 600);
