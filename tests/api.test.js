@@ -1084,3 +1084,48 @@ test('Radar smart filters: exclude keywords, minSalary, and persistent Hide Comp
     await srv.close();
   }
 });
+
+test('curated ATS pack loader, saved job alerts with match counts, and GDPR data reset', async () => {
+  const srv = await startTestServer();
+  try {
+    const pack1 = await srv.req('POST', '/api/radar/companies/load-pack');
+    assert.equal(pack1.status, 200);
+    assert.ok(pack1.json.total >= 35);
+
+    // Idempotent second call adds 0 duplicates
+    const pack2 = await srv.req('POST', '/api/radar/companies/load-pack');
+    assert.equal(pack2.json.added, 0);
+
+    srv.store.upsertRadarJobs([
+      {
+        externalId: 'al-1', ats: 'greenhouse', companySlug: 'acme', company: 'Acme',
+        role: 'Remote SRE', workMode: 'remote', salaryRange: '$180k',
+        url: 'https://boards.greenhouse.io/acme/1', jobDescription: 'Kubernetes',
+        fitScore: 82, fitRating: 5, verdict: 'apply',
+      },
+    ]);
+
+    const created = await srv.req('POST', '/api/radar/alerts', {
+      name: 'Remote SRE 70+', workMode: 'remote', minScore: 70, minSalary: 150,
+    });
+    assert.equal(created.status, 201);
+
+    const alerts = await srv.req('GET', '/api/radar/alerts');
+    assert.equal(alerts.json.alerts.length, 1);
+    assert.equal(alerts.json.alerts[0].matchCount, 1);
+
+    // GDPR reset rejects missing confirmation phrase
+    const badReset = await srv.req('POST', '/api/data/reset', { confirm: 'nope' });
+    assert.equal(badReset.status, 400);
+
+    // Seed an app then confirm clean wipe with exact confirmation phrase
+    await srv.req('POST', '/api/applications', { company: 'WipeCo', role: 'SRE', skipScore: true });
+    const okReset = await srv.req('POST', '/api/data/reset', { confirm: 'DELETE_ALL_DATA' });
+    assert.equal(okReset.status, 200);
+
+    const appsAfter = await srv.req('GET', '/api/applications');
+    assert.equal(appsAfter.json.total, 0);
+  } finally {
+    await srv.close();
+  }
+});

@@ -690,6 +690,15 @@
       </div>
       <div class="card">
         <div class="card-head">
+          <h3>Privacy, Data Notice &amp; Danger Zone</h3>
+        </div>
+        <p class="hint"><strong>Where your data lives:</strong> Your Master Profile, CVs, leads, applications, contacts, and interviews stay strictly in your SQLite database on this server. Text is only sent to an external AI provider (Gemini/OpenAI/Anthropic) if you configure an API key and keep AI tailoring enabled; otherwise everything runs 100% deterministically.</p>
+        <div class="btn-row">
+          <button type="button" class="btn btn-sm btn-danger" id="btnResetAllData">Delete All My Data (GDPR Wipe)</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head">
           <h3>Workspace Layout, Navigation &amp; Startup</h3>
           <button type="button" class="btn btn-sm btn-ghost" id="btnResetLayout">Reset Defaults</button>
         </div>
@@ -809,8 +818,10 @@
         </select>
       </div>
       <div id="rfHiddenCompanies" class="field"></div>
+      <div id="rfAlertsBox" class="field"></div>
       <div class="btn-row" style="margin-top:16px;">
         <button type="button" class="btn btn-primary" id="btnApplyRadarFilters" style="flex:1;">Show Matching Jobs</button>
+        <button type="button" class="btn btn-secondary" id="btnSaveRadarAlert" title="Save current filters as a reusable job alert">+ Alert</button>
         <button type="button" class="btn btn-secondary" id="btnResetRadarFilters">Reset</button>
       </div>
     </div>

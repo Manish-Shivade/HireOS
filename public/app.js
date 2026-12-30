@@ -338,16 +338,19 @@ async function loadRadar() {
   if (f.exclude) params.set('exclude', f.exclude);
   params.set('sort', f.sort || 'fit_desc');
 
-  const [cRes, jRes, hRes] = await Promise.all([
+  const [cRes, jRes, hRes, aRes] = await Promise.all([
     api('/api/radar/companies'),
     api(`/api/radar/jobs?${params}`),
     api('/api/radar/hidden'),
+    api('/api/radar/alerts'),
   ]);
   state.radarCompanies = cRes.companies;
   state.radarJobs = jRes.jobs;
   state.hiddenCompanies = hRes.companies || [];
+  state.radarAlerts = aRes.alerts || [];
   $('radarCompCount').textContent = state.radarCompanies.length;
   renderHiddenCompanies();
+  renderRadarAlerts();
   updateRadarFilterBadge();
 
   const countEl = $('radarJobsCount');
@@ -499,9 +502,54 @@ function renderRadarReader(j) {
   };
 }
 
+function renderRadarAlerts() {
+  const box = $('rfAlertsBox');
+  if (!box) return;
+  const alerts = state.radarAlerts || [];
+  if (!alerts.length) {
+    box.innerHTML = '';
+    return;
+  }
+  box.innerHTML = `<label>Saved Job Alerts (${alerts.length})</label>
+    <div class="skill-chips">${alerts.map((a) =>
+      `<span class="skill-chip" style="cursor:pointer;" data-apply-alert="${a.id}">${esc(a.name)} <small>(${a.matchCount})</small> <button type="button" aria-label="Delete alert ${esc(a.name)}" data-del-alert="${a.id}">&times;</button></span>`
+    ).join('')}</div>`;
+  box.querySelectorAll('[data-del-alert]').forEach((btn) => {
+    btn.onclick = async (e) => {
+      e.stopPropagation();
+      await api(`/api/radar/alerts/${btn.dataset.delAlert}`, { method: 'DELETE' });
+      toast('Alert deleted');
+      loadRadar();
+    };
+  });
+  box.querySelectorAll('[data-apply-alert]').forEach((chip) => {
+    chip.onclick = () => {
+      const a = alerts.find((x) => x.id === chip.dataset.applyAlert);
+      if (!a) return;
+      state.radarFilters.q = a.q || '';
+      state.radarFilters.workMode = a.workMode || 'all';
+      state.radarFilters.minScore = Number(a.minScore) || 0;
+      state.radarFilters.minSalary = Number(a.minSalary) || 0;
+      state.radarFilters.exclude = a.exclude || '';
+      $('radarSearchInput').value = state.radarFilters.q;
+      $('rfWorkMode').value = state.radarFilters.workMode;
+      $('rfMinScore').value = String(state.radarFilters.minScore);
+      $('rfMinScoreLabel').textContent = `${state.radarFilters.minScore}%`;
+      $('rfMinSalary').value = state.radarFilters.minSalary || '';
+      $('rfExclude').value = state.radarFilters.exclude;
+      $('filterDrawer').classList.add('hidden');
+      loadRadar();
+      toast(`Applied alert "${a.name}" (${a.matchCount} match${a.matchCount === 1 ? '' : 'es'})`);
+    };
+  });
+}
+
 function openRadarCompaniesModal() {
   openModal('Target Companies (Live ATS Radar)', `
     <p class="hint">Add any public <strong>Greenhouse</strong>, <strong>Lever</strong>, or <strong>Ashby</strong> board slug. Official JSON APIs — zero scraping bans or CAPTCHAs.</p>
+    <div class="btn-row" style="margin-bottom:10px;">
+      <button type="button" class="btn btn-secondary btn-sm" id="btnLoadCuratedPack" style="flex:1;">+ Load 40 Curated Tech Boards (Stripe, Datadog, Linear, Vercel…)</button>
+    </div>
     <div class="grid-2" style="margin-bottom:8px;">
       <input id="rcName" placeholder="Display Name (e.g., HashiCorp)" />
       <select id="rcAts">
@@ -522,6 +570,18 @@ function openRadarCompaniesModal() {
         </div>`).join('')}
     </div>
   `, () => {
+    const packBtn = $('btnLoadCuratedPack');
+    if (packBtn) {
+      packBtn.onclick = async () => {
+        packBtn.disabled = true; packBtn.textContent = 'Loading…';
+        try {
+          const res = await api('/api/radar/companies/load-pack', { method: 'POST' });
+          toast(`Added ${res.added} curated tech boards (${res.total} total)!`);
+          await loadRadar();
+          openRadarCompaniesModal();
+        } catch (err) { toast(err.message, true); }
+      };
+    }
     $('btnAddRadarComp').onclick = async () => {
       try {
         await api('/api/radar/companies', {
@@ -3324,6 +3384,44 @@ document.addEventListener('DOMContentLoaded', async () => {
     $('filterDrawer').classList.add('hidden');
     loadRadar();
   };
+  const btnSaveAlert = $('btnSaveRadarAlert');
+  if (btnSaveAlert) {
+    btnSaveAlert.onclick = async () => {
+      const name = prompt('Name this Job Alert (e.g. "Remote SRE $160k+"):');
+      if (!name || !name.trim()) return;
+      try {
+        await api('/api/radar/alerts', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: name.trim(),
+            q: $('radarSearchInput').value.trim(),
+            workMode: $('rfWorkMode').value,
+            minScore: Number($('rfMinScore').value) || 0,
+            minSalary: Number($('rfMinSalary').value) || 0,
+            exclude: $('rfExclude').value.trim(),
+          }),
+        });
+        toast(`Saved alert "${name.trim()}"!`);
+        loadRadar();
+      } catch (err) { toast(err.message, true); }
+    };
+  }
+  const btnResetData = $('btnResetAllData');
+  if (btnResetData) {
+    btnResetData.onclick = async () => {
+      const typed = prompt('This permanently deletes ALL profiles, CVs, leads, applications, contacts, and interviews.\n\nType DELETE_ALL_DATA to confirm:');
+      if (typed !== 'DELETE_ALL_DATA') {
+        if (typed !== null) toast('Confirmation phrase did not match — nothing deleted.', true);
+        return;
+      }
+      try {
+        await api('/api/data/reset', { method: 'POST', body: JSON.stringify({ confirm: 'DELETE_ALL_DATA' }) });
+        localStorage.removeItem('hireos_master_draft');
+        toast('All personal data wiped cleanly.');
+        switchView('dashboard');
+      } catch (err) { toast(err.message, true); }
+    };
+  }
   $('btnResetRadarFilters').onclick = () => {
     state.radarFilters = { q: '', verdict: 'all', workMode: 'all', ats: 'all', triageStatus: '', minScore: 0, maxAgeDays: 0, minSalary: 0, exclude: '', sort: 'fit_desc' };
     $('radarSearchInput').value = '';

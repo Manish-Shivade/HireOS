@@ -1577,6 +1577,127 @@ function createApp(options = {}) {
     return n;
   }
 
+  const CURATED_RADAR_PACK = [
+    { name: 'Stripe', ats: 'greenhouse', slug: 'stripe' },
+    { name: 'Datadog', ats: 'greenhouse', slug: 'datadog' },
+    { name: 'Cloudflare', ats: 'greenhouse', slug: 'cloudflare' },
+    { name: 'HashiCorp', ats: 'greenhouse', slug: 'hashicorp' },
+    { name: 'Grafana Labs', ats: 'greenhouse', slug: 'grafanalabs' },
+    { name: 'Anthropic', ats: 'greenhouse', slug: 'anthropic' },
+    { name: 'Discord', ats: 'greenhouse', slug: 'discord' },
+    { name: 'Figma', ats: 'greenhouse', slug: 'figma' },
+    { name: 'GitLab', ats: 'greenhouse', slug: 'gitlab' },
+    { name: 'Coinbase', ats: 'greenhouse', slug: 'coinbase' },
+    { name: 'Airbyte', ats: 'greenhouse', slug: 'airbyte' },
+    { name: 'Brex', ats: 'greenhouse', slug: 'brex' },
+    { name: 'LaunchDarkly', ats: 'greenhouse', slug: 'launchdarkly' },
+    { name: 'Honeycomb', ats: 'greenhouse', slug: 'honeycomb' },
+    { name: 'PlanetScale', ats: 'greenhouse', slug: 'planetscale' },
+    { name: 'Temporal', ats: 'greenhouse', slug: 'temporaltechnologies' },
+    { name: 'Vercel', ats: 'greenhouse', slug: 'vercel' },
+    { name: 'Databricks', ats: 'greenhouse', slug: 'databricks' },
+    { name: 'Elastic', ats: 'greenhouse', slug: 'elastic' },
+    { name: 'MongoDB', ats: 'greenhouse', slug: 'mongodb' },
+    { name: 'Scale AI', ats: 'greenhouse', slug: 'scaleai' },
+    { name: 'Okta', ats: 'greenhouse', slug: 'okta' },
+    { name: 'Twilio', ats: 'greenhouse', slug: 'twilio' },
+    { name: 'Gusto', ats: 'greenhouse', slug: 'gusto' },
+    { name: 'Linear', ats: 'ashby', slug: 'linear' },
+    { name: 'OpenAI', ats: 'ashby', slug: 'openai' },
+    { name: 'Notion', ats: 'ashby', slug: 'notion' },
+    { name: 'Supabase', ats: 'ashby', slug: 'supabase' },
+    { name: 'Ramp', ats: 'ashby', slug: 'ramp' },
+    { name: 'Render', ats: 'ashby', slug: 'render' },
+    { name: 'Retool', ats: 'ashby', slug: 'retool' },
+    { name: 'Perplexity', ats: 'ashby', slug: 'perplexity' },
+    { name: 'Cursor (Anysphere)', ats: 'ashby', slug: 'anysphere' },
+    { name: 'Vanta', ats: 'ashby', slug: 'vanta' },
+    { name: 'Neon', ats: 'ashby', slug: 'neon' },
+    { name: 'Plaid', ats: 'lever', slug: 'plaid' },
+    { name: 'Spotify', ats: 'lever', slug: 'spotify' },
+    { name: 'Netflix', ats: 'lever', slug: 'netflix' },
+    { name: 'Atlassian', ats: 'lever', slug: 'atlassian' },
+    { name: 'Tailscale', ats: 'greenhouse', slug: 'tailscale' },
+  ];
+
+  app.post('/api/radar/companies/load-pack', (req, res) => {
+    const existing = store.listRadarCompanies();
+    const seen = new Set(existing.map((c) => `${c.ats}:${c.slug}`.toLowerCase()));
+    let added = 0;
+    for (const comp of CURATED_RADAR_PACK) {
+      const key = `${comp.ats}:${comp.slug}`.toLowerCase();
+      if (seen.has(key)) continue;
+      try {
+        store.addRadarCompany(comp);
+        seen.add(key);
+        added += 1;
+      } catch { /* ignore duplicates */ }
+    }
+    res.json({ added, total: store.listRadarCompanies().length, companies: store.listRadarCompanies() });
+  });
+
+  function getRadarAlerts() {
+    const raw = store.getMeta('radar_alerts', []);
+    return Array.isArray(raw) ? raw : [];
+  }
+
+  function countAlertMatches(alert, jobs, hiddenSet) {
+    const excludes = String(alert.exclude || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    const minSal = Number(alert.minSalary) > 0
+      ? (Number(alert.minSalary) < 1000 ? Number(alert.minSalary) * 1000 : Number(alert.minSalary))
+      : 0;
+    return jobs.filter((j) => {
+      if (hiddenSet.has(String(j.company || '').trim().toLowerCase())) return false;
+      if (alert.workMode && alert.workMode !== 'all' && j.workMode !== alert.workMode) return false;
+      if (Number(alert.minScore) > 0 && (Number(j.fitScore) || 0) < Number(alert.minScore)) return false;
+      if (alert.q) {
+        const hay = `${j.role || ''} ${j.company || ''} ${j.department || ''}`.toLowerCase();
+        if (!hay.includes(String(alert.q).toLowerCase())) return false;
+      }
+      if (excludes.length) {
+        const hay = `${j.role || ''} ${j.company || ''} ${j.jobDescription || ''}`.toLowerCase();
+        if (excludes.some((kw) => hay.includes(kw))) return false;
+      }
+      if (minSal > 0) {
+        const floor = parseSalaryFloor(j.salaryRange);
+        if (floor === null || floor < minSal) return false;
+      }
+      return true;
+    }).length;
+  }
+
+  app.get('/api/radar/alerts', (req, res) => {
+    const jobs = store.listRadarJobs();
+    const hiddenSet = new Set(getHiddenCompanies().map((c) => c.toLowerCase()));
+    const alerts = getRadarAlerts().map((a) => ({ ...a, matchCount: countAlertMatches(a, jobs, hiddenSet) }));
+    res.json({ alerts });
+  });
+
+  app.post('/api/radar/alerts', (req, res) => {
+    const b = req.body || {};
+    const name = String(b.name || '').trim();
+    if (!name) return res.status(400).json({ error: 'Alert name is required' });
+    const alert = {
+      id: crypto.randomUUID(),
+      name: name.slice(0, 80),
+      q: String(b.q || '').trim(),
+      workMode: String(b.workMode || 'all'),
+      minScore: Number(b.minScore) || 0,
+      minSalary: Number(b.minSalary) || 0,
+      exclude: String(b.exclude || '').trim(),
+      createdAt: new Date().toISOString(),
+    };
+    const next = [...getRadarAlerts(), alert].slice(-25);
+    store.setMeta('radar_alerts', next);
+    return res.status(201).json(alert);
+  });
+
+  app.delete('/api/radar/alerts/:id', (req, res) => {
+    const next = getRadarAlerts().filter((a) => a.id !== req.params.id);
+    store.setMeta('radar_alerts', next);
+    return res.json({ alerts: next });
+  });
+
   app.get('/api/radar/hidden', (req, res) => {
     res.json({ companies: getHiddenCompanies() });
   });
@@ -1910,6 +2031,16 @@ function createApp(options = {}) {
     } catch (err) {
       return res.status(400).json({ error: err.message });
     }
+  });
+
+  app.post('/api/data/reset', (req, res) => {
+    const confirm = req.body && req.body.confirm;
+    if (confirm !== 'DELETE_ALL_DATA') {
+      return res.status(400).json({ error: 'Type DELETE_ALL_DATA in confirm field to wipe all user data.' });
+    }
+    store.resetAllUserData();
+    logger.warn({ reqId: req.id }, 'User executed full data reset (GDPR wipe)');
+    return res.json({ ok: true, message: 'All personal profile, application, lead, CV, contact, and interview data wiped.' });
   });
 
   app.use('/api', (req, res) => {
