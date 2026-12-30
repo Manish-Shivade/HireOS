@@ -137,7 +137,11 @@ function createApp(options = {}) {
     contentSecurityPolicy: false, // CSP managed by Nginx reverse proxy
     crossOriginEmbedderPolicy: false,
   }));
-  app.use(express.json({ limit: '10mb' }));
+  // Larger JSON body limit strictly scoped to CV upload & full backup restore
+  const largeJson = express.json({ limit: '10mb' });
+  app.use('/api/profile/import-cv', largeJson);
+  app.use('/api/import', largeJson);
+  app.use(express.json({ limit: '1mb' }));
 
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');

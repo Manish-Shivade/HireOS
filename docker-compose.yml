@@ -7,10 +7,19 @@ services:
       dockerfile: Dockerfile
     container_name: hireos-app
     restart: unless-stopped
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       - NODE_ENV=production
       - PORT=3000
       - DB_PATH=/app/data/hireos.db
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+      - API_RATE_LIMIT_PER_MIN=${API_RATE_LIMIT_PER_MIN:-300}
+      - AI_RATE_LIMIT_PER_MIN=${AI_RATE_LIMIT_PER_MIN:-30}
       - HIREOS_TOKEN=${HIREOS_TOKEN:-}
       - AI_PROVIDER=${AI_PROVIDER:-auto}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
@@ -28,17 +37,23 @@ services:
     networks:
       - hireos-network
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/ready"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 10s
 
-  # ── Nginx Reverse Proxy (non-root) ───────────────────
+  # ── Nginx Reverse Proxy (default HTTP staging/local) ──
   nginx:
     image: nginxinc/nginx-unprivileged:1.30-alpine
     container_name: hireos-nginx
     restart: unless-stopped
+    mem_limit: 128m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "80:8080"
     volumes:
@@ -55,9 +70,39 @@ services:
       retries: 3
       start_period: 5s
 
-# ── Shared Private Network & Volume ──────────────────
+  # ── Optional Caddy Auto-HTTPS (run with: --profile https) ──
+  caddy:
+    image: caddy:2-alpine
+    container_name: hireos-caddy
+    profiles: ["https"]
+    restart: unless-stopped
+    mem_limit: 128m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    environment:
+      - HIREOS_DOMAIN=${HIREOS_DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      - hireos-network
+
+# ── Shared Private Network & Volumes ─────────────────
 volumes:
   hireos-data:
+  caddy-data:
+  caddy-config:
 
 networks:
   hireos-network:

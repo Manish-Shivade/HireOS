@@ -16,22 +16,29 @@ fi
 
 BACKUP_DIR="${SCRIPT_DIR}/backups"
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
+SERVICE_NAME="app"
 mkdir -p "$BACKUP_DIR"
 
-# 1. Pre-deploy SQLite backup if HireOS container is already running
-if docker compose ps --status running 2>/dev/null | grep -q "hireos"; then
-    echo -e "${YELLOW}💾 Backing up SQLite database before deploy...${NC}"
-    if docker compose exec -T hireos test -f /app/data/hireos.db 2>/dev/null; then
-        docker compose cp hireos:/app/data/hireos.db "${BACKUP_DIR}/hireos-${TIMESTAMP}.db" || {
-            echo -e "${YELLOW}⚠️  Could not copy SQLite DB via compose cp; continuing with volume intact.${NC}"
-        }
-        # Keep the 10 most recent backups
+# 1. WAL-safe SQLite backup before deploy (uses Node 22 built-in node:sqlite VACUUM INTO)
+if docker compose ps --status running 2>/dev/null | grep -q "hireos-app"; then
+    echo -e "${YELLOW}💾 Creating WAL-safe SQLite snapshot before deploy...${NC}"
+    TMP_BACKUP="/app/data/.predeploy-${TIMESTAMP}.db"
+    if docker compose exec -T "$SERVICE_NAME" node -e "
+      const { DatabaseSync } = require('node:sqlite');
+      const db = new DatabaseSync(process.env.DB_PATH || '/app/data/hireos.db');
+      db.exec(\"VACUUM INTO '${TMP_BACKUP}'\");
+      db.close();
+    " 2>/dev/null; then
+        docker compose cp "${SERVICE_NAME}:${TMP_BACKUP}" "${BACKUP_DIR}/hireos-${TIMESTAMP}.db" || true
+        docker compose exec -T "$SERVICE_NAME" rm -f "$TMP_BACKUP" || true
         ls -1t "${BACKUP_DIR}"/hireos-*.db 2>/dev/null | tail -n +11 | xargs -r rm -f
+    else
+        echo -e "${YELLOW}⚠️  VACUUM INTO skipped (no existing DB yet or container busy).${NC}"
     fi
 fi
 
 # 2. Tag current image for rollback if present
-PREV_IMAGE_ID="$(docker compose images -q hireos 2>/dev/null | head -n 1 || true)"
+PREV_IMAGE_ID="$(docker compose images -q "$SERVICE_NAME" 2>/dev/null | head -n 1 || true)"
 if [[ -n "$PREV_IMAGE_ID" ]]; then
     docker tag "$PREV_IMAGE_ID" hireos:rollback >/dev/null 2>&1 || true
 fi
@@ -53,8 +60,9 @@ else
     echo -e "${RED}❌ Probe check failed (health=${HEALTH:-err}, ready=${READY:-err}).${NC}"
     if [[ -n "$PREV_IMAGE_ID" ]] && docker image inspect hireos:rollback >/dev/null 2>&1; then
         echo -e "${YELLOW}↩️  Rolling back to previous image (hireos:rollback)...${NC}"
-        docker tag hireos:rollback "$(docker inspect --format='{{.Config.Image}}' "$(docker compose ps -q hireos)" 2>/dev/null || echo 'hireos-hireos:latest')" 2>/dev/null || true
-        docker compose up -d --no-build --wait || true
+        TARGET_TAG="$(docker inspect --format='{{.Config.Image}}' "$(docker compose ps -q "$SERVICE_NAME")" 2>/dev/null || echo 'hireos-app:latest')"
+        docker tag hireos:rollback "$TARGET_TAG" 2>/dev/null || true
+        docker compose up -d --no-build --wait "$SERVICE_NAME" || true
     fi
     echo -e "${RED}Check logs: docker compose logs${NC}"
     exit 1
