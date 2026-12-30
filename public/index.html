@@ -140,7 +140,12 @@
         <div id="radarSummaryBar" class="radar-meta-bar">
           <span id="radarJobsCount" class="hint" style="margin:0;">Click <strong>Scan Open Roles</strong> to fetch fresh postings from Greenhouse, Lever &amp; Ashby APIs.</span>
         </div>
-        <div id="radarJobsGrid" class="job-cards-grid"></div>
+        <div class="radar-split">
+          <div id="radarJobsGrid" class="job-cards-list"></div>
+          <aside id="radarReaderPane" class="radar-reader card">
+            <p class="empty-state">Select a job card to read the full description, fit breakdown, and tailor your CV without leaving this view.</p>
+          </aside>
+        </div>
       </div>
 
       <!-- Mode B: Portals & Chat Search -->
@@ -785,6 +790,14 @@
         </select>
       </div>
       <div class="field">
+        <label>Minimum Salary ($k, e.g. 150)</label>
+        <input type="number" id="rfMinSalary" min="0" step="10" placeholder="0 (any)" />
+      </div>
+      <div class="field">
+        <label>Exclude Keywords (comma-separated)</label>
+        <input type="text" id="rfExclude" placeholder="e.g. clearance, principal, php, intern" />
+      </div>
+      <div class="field">
         <label>Sort By</label>
         <select id="rfSort">
           <option value="fit_desc">Best Fit Score</option>
@@ -792,6 +805,7 @@
           <option value="company">Company A–Z</option>
         </select>
       </div>
+      <div id="rfHiddenCompanies" class="field"></div>
       <div class="btn-row" style="margin-top:16px;">
         <button type="button" class="btn btn-primary" id="btnApplyRadarFilters" style="flex:1;">Show Matching Jobs</button>
         <button type="button" class="btn btn-secondary" id="btnResetRadarFilters">Reset</button>

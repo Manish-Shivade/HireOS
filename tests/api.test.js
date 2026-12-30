@@ -29,6 +29,7 @@ async function startTestServer(opts = {}) {
   }
   return {
     baseUrl,
+    store,
     req,
     reqBinary,
     close: () => new Promise((resolve) => {
@@ -1038,6 +1039,47 @@ test('SSRF-safe webhooks config and transactional duplicate application merge', 
 
     const gone = await srv.req('GET', `/api/applications/${a2.json.id}`);
     assert.equal(gone.status, 404);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Radar smart filters: exclude keywords, minSalary, and persistent Hide Company blacklist', async () => {
+  const srv = await startTestServer();
+  try {
+    srv.store.upsertRadarJobs([
+      {
+        externalId: 'flt-1', ats: 'greenhouse', companySlug: 'goodco', company: 'GoodCo',
+        role: 'Senior SRE', location: 'Remote', workMode: 'remote', salaryRange: '$180k - $210k',
+        url: 'https://boards.greenhouse.io/goodco/jobs/1', jobDescription: 'Kubernetes AWS Terraform',
+        fitScore: 88, fitRating: 5, verdict: 'apply',
+      },
+      {
+        externalId: 'flt-2', ats: 'lever', companySlug: 'badco', company: 'BadCo',
+        role: 'Senior PHP Engineer', location: 'Remote', workMode: 'remote', salaryRange: '$120k',
+        url: 'https://jobs.lever.co/badco/2', jobDescription: 'Legacy PHP maintenance',
+        fitScore: 40, fitRating: 2, verdict: 'skip',
+      },
+    ]);
+
+    const ex = await srv.req('GET', '/api/radar/jobs?exclude=php');
+    assert.equal(ex.json.jobs.length, 1);
+    assert.equal(ex.json.jobs[0].company, 'GoodCo');
+
+    const sal = await srv.req('GET', '/api/radar/jobs?minSalary=160');
+    assert.equal(sal.json.jobs.length, 1);
+    assert.equal(sal.json.jobs[0].company, 'GoodCo');
+
+    const hide = await srv.req('POST', '/api/radar/hidden', { company: 'BadCo' });
+    assert.equal(hide.status, 201);
+    assert.ok(hide.json.companies.includes('BadCo'));
+
+    const afterHide = await srv.req('GET', '/api/radar/jobs');
+    assert.ok(!afterHide.json.jobs.some((j) => j.company === 'BadCo'));
+
+    const unhide = await srv.req('DELETE', '/api/radar/hidden/BadCo');
+    assert.equal(unhide.status, 200);
+    assert.ok(!unhide.json.companies.includes('BadCo'));
   } finally {
     await srv.close();
   }

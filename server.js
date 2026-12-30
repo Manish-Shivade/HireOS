@@ -1562,9 +1562,56 @@ function createApp(options = {}) {
     return res.json({ rescored: scored.length });
   });
 
+  function getHiddenCompanies() {
+    const raw = store.getMeta('radar_hidden_companies', []);
+    return Array.isArray(raw) ? raw.map((c) => String(c).trim()).filter(Boolean) : [];
+  }
+
+  function parseSalaryFloor(str) {
+    if (!str) return null;
+    const m = String(str).replace(/,/g, '').match(/(\d{2,6}(?:\.\d+)?)\s*(k)?/i);
+    if (!m) return null;
+    const n = Number(m[1]);
+    if (!Number.isFinite(n)) return null;
+    if (m[2] || n < 1000) return n * 1000;
+    return n;
+  }
+
+  app.get('/api/radar/hidden', (req, res) => {
+    res.json({ companies: getHiddenCompanies() });
+  });
+
+  app.post('/api/radar/hidden', (req, res) => {
+    const company = String((req.body && req.body.company) || '').trim();
+    if (!company) return res.status(400).json({ error: 'company is required' });
+    const list = getHiddenCompanies();
+    if (!list.some((c) => c.toLowerCase() === company.toLowerCase())) {
+      list.push(company);
+      store.setMeta('radar_hidden_companies', list);
+    }
+    return res.status(201).json({ companies: list });
+  });
+
+  app.delete('/api/radar/hidden/:name', (req, res) => {
+    const target = decodeURIComponent(req.params.name || '').trim().toLowerCase();
+    const next = getHiddenCompanies().filter((c) => c.toLowerCase() !== target);
+    store.setMeta('radar_hidden_companies', next);
+    return res.json({ companies: next });
+  });
+
   app.get('/api/radar/jobs', (req, res) => {
     const minScore = req.query.minScore !== undefined ? Number(req.query.minScore) : undefined;
     const maxAgeDays = req.query.maxAgeDays !== undefined ? Number(req.query.maxAgeDays) : undefined;
+    const rawMinSal = req.query.minSalary !== undefined ? Number(req.query.minSalary) : NaN;
+    const minSalary = Number.isFinite(rawMinSal) && rawMinSal > 0
+      ? (rawMinSal < 1000 ? rawMinSal * 1000 : rawMinSal)
+      : 0;
+    const excludes = typeof req.query.exclude === 'string'
+      ? req.query.exclude.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
+      : [];
+    const includeHidden = req.query.includeHidden === 'true';
+    const hiddenSet = includeHidden ? new Set() : new Set(getHiddenCompanies().map((c) => c.toLowerCase()));
+
     const all = store.listRadarJobs({
       q: typeof req.query.q === 'string' ? req.query.q : undefined,
       triageStatus: typeof req.query.triageStatus === 'string' ? req.query.triageStatus : undefined,
@@ -1574,6 +1621,17 @@ function createApp(options = {}) {
       minScore: Number.isFinite(minScore) ? minScore : undefined,
       maxAgeDays: Number.isFinite(maxAgeDays) ? maxAgeDays : undefined,
       sort: typeof req.query.sort === 'string' ? req.query.sort : undefined,
+    }).filter((j) => {
+      if (hiddenSet.has(String(j.company || '').trim().toLowerCase())) return false;
+      if (excludes.length) {
+        const hay = `${j.role || ''} ${j.company || ''} ${j.department || ''} ${j.jobDescription || ''}`.toLowerCase();
+        if (excludes.some((kw) => hay.includes(kw))) return false;
+      }
+      if (minSalary > 0) {
+        const floor = parseSalaryFloor(j.salaryRange);
+        if (floor === null || floor < minSalary) return false;
+      }
+      return true;
     });
     const page = paginateList(all, req.query);
     res.json({ jobs: page.items, total: page.total, limit: page.limit, offset: page.offset, hasMore: page.hasMore });

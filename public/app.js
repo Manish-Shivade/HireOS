@@ -19,7 +19,9 @@ const state = {
   discMode: 'radar',
   radarCompanies: [],
   radarJobs: [],
-  radarFilters: { q: '', verdict: 'all', workMode: 'all', ats: 'all', triageStatus: '', minScore: 0, maxAgeDays: 0, sort: 'fit_desc' },
+  radarFilters: { q: '', verdict: 'all', workMode: 'all', ats: 'all', triageStatus: '', minScore: 0, maxAgeDays: 0, minSalary: 0, exclude: '', sort: 'fit_desc' },
+  hiddenCompanies: [],
+  activeRadarJobId: null,
   masterProfile: null,
   activeVariant: null,
   previewTimer: null,
@@ -303,6 +305,9 @@ function updateRadarFilterBadge() {
   if (f.triageStatus) active.push(`Status: ${f.triageStatus}`);
   if (f.minScore > 0) active.push(`Fit ≥ ${f.minScore}%`);
   if (f.maxAgeDays > 0) active.push(`≤ ${f.maxAgeDays}d`);
+  if (f.minSalary > 0) active.push(`≥ $${f.minSalary}k`);
+  if (f.exclude) active.push(`Exclude: ${f.exclude}`);
+  if ((state.hiddenCompanies || []).length) active.push(`${state.hiddenCompanies.length} hidden co.`);
 
   const badge = $('radarFilterBadge');
   badge.textContent = active.length;
@@ -328,15 +333,20 @@ async function loadRadar() {
   if (f.triageStatus) params.set('triageStatus', f.triageStatus);
   if (f.minScore > 0) params.set('minScore', String(f.minScore));
   if (f.maxAgeDays > 0) params.set('maxAgeDays', String(f.maxAgeDays));
+  if (f.minSalary > 0) params.set('minSalary', String(f.minSalary));
+  if (f.exclude) params.set('exclude', f.exclude);
   params.set('sort', f.sort || 'fit_desc');
 
-  const [cRes, jRes] = await Promise.all([
+  const [cRes, jRes, hRes] = await Promise.all([
     api('/api/radar/companies'),
     api(`/api/radar/jobs?${params}`),
+    api('/api/radar/hidden'),
   ]);
   state.radarCompanies = cRes.companies;
   state.radarJobs = jRes.jobs;
+  state.hiddenCompanies = hRes.companies || [];
   $('radarCompCount').textContent = state.radarCompanies.length;
+  renderHiddenCompanies();
   updateRadarFilterBadge();
 
   const countEl = $('radarJobsCount');
@@ -347,13 +357,20 @@ async function loadRadar() {
   const grid = $('radarJobsGrid');
   if (!state.radarJobs.length) {
     grid.innerHTML = '';
+    if ($('radarReaderPane')) {
+      $('radarReaderPane').innerHTML = '<p class="empty-state">No matching jobs. Adjust filters or click <strong>Scan Open Roles</strong>.</p>';
+    }
     return;
+  }
+  if (!state.activeRadarJobId || !state.radarJobs.some((x) => x.id === state.activeRadarJobId)) {
+    state.activeRadarJobId = state.radarJobs[0].id;
   }
   grid.innerHTML = state.radarJobs.map((j) => {
     const vCls = j.verdict === 'apply' ? 'badge-green' : j.verdict === 'skip' ? 'badge-red' : 'badge-amber';
     const ageLabel = j.ageDays === null ? '' : (j.ageDays === 0 ? 'Today' : `${j.ageDays}d ago`);
     const openBadge = j.isOpen === true ? '<span class="badge badge-green">Live</span>' : j.isOpen === false ? '<span class="badge badge-red">Closed</span>' : '';
-    return `<article class="job-card verdict-${esc(j.verdict)}">
+    const isSel = j.id === state.activeRadarJobId;
+    return `<article class="job-card verdict-${esc(j.verdict)}${isSel ? ' selected' : ''}" data-select-rj="${j.id}" style="cursor:pointer;">
       <div class="job-card-head">
         <div class="company-avatar" style="background:${avatarColor(j.company)};">${esc(companyInitials(j.company))}</div>
         <div style="min-width:0;flex:1;">
@@ -371,59 +388,114 @@ async function loadRadar() {
         ${j.salaryRange ? `<span class="badge badge-green">${esc(j.salaryRange)}</span>` : ''}
         ${ageLabel ? `<span class="badge">${esc(ageLabel)}</span>` : ''}
         <span class="badge">${esc(j.ats)}</span>
-        ${j.department ? `<span class="badge">${esc(j.department)}</span>` : ''}
         ${openBadge}
-      </div>
-      <div class="job-actions">
-        <button type="button" class="btn btn-sm btn-primary" data-rj-tailor="${j.id}">Tailor CV</button>
-        <button type="button" class="btn btn-sm btn-secondary" data-rj-apply="${j.id}">Apply</button>
-        <button type="button" class="btn btn-sm btn-ghost" data-rj-save="${j.id}">${j.triageStatus === 'saved' ? 'Saved ★' : 'Save'}</button>
-        <button type="button" class="btn btn-sm btn-ghost" data-rj-skip="${j.id}">Skip</button>
-        <button type="button" class="btn btn-sm btn-ghost" data-rj-check="${j.id}" title="Check if posting is still open">Open?</button>
-        <a class="btn btn-sm btn-ghost" href="${esc(j.url)}" target="_blank" rel="noopener">View ↗</a>
       </div>
     </article>`;
   }).join('');
 
-  grid.querySelectorAll('[data-rj-tailor]').forEach((b) => {
-    b.onclick = () => {
-      const j = state.radarJobs.find((x) => x.id === b.dataset.rjTailor);
-      if (!j) return;
-      switchView('studio'); switchStudioTab('generate');
-      $('stJobUrl').value = j.url || '';
-      $('stTargetRole').value = j.role || '';
-      $('stJd').value = j.jobDescription || '';
-      toast(`Loaded ${j.company} — ${j.role} into CV Studio!`);
+  grid.querySelectorAll('[data-select-rj]').forEach((card) => {
+    card.onclick = () => {
+      state.activeRadarJobId = card.dataset.selectRj;
+      grid.querySelectorAll('.job-card').forEach((c) => c.classList.toggle('selected', c.dataset.selectRj === state.activeRadarJobId));
+      renderRadarReader(state.radarJobs.find((x) => x.id === state.activeRadarJobId));
     };
   });
-  grid.querySelectorAll('[data-rj-apply]').forEach((b) => {
-    b.onclick = async () => {
-      await api(`/api/radar/jobs/${b.dataset.rjApply}/promote`, { method: 'POST', body: JSON.stringify({ action: 'apply' }) });
-      toast('Promoted to Applied & auto-scored!');
+  renderRadarReader(state.radarJobs.find((x) => x.id === state.activeRadarJobId));
+}
+
+function renderHiddenCompanies() {
+  const box = $('rfHiddenCompanies');
+  if (!box) return;
+  if (!state.hiddenCompanies.length) {
+    box.innerHTML = '';
+    return;
+  }
+  box.innerHTML = `<label>Hidden Companies (${state.hiddenCompanies.length})</label>
+    <div class="skill-chips">${state.hiddenCompanies.map((c) =>
+      `<span class="skill-chip">${esc(c)} <button type="button" aria-label="Unhide ${esc(c)}" data-unhide-co="${esc(c)}">&times;</button></span>`
+    ).join('')}</div>`;
+  box.querySelectorAll('[data-unhide-co]').forEach((btn) => {
+    btn.onclick = async () => {
+      await api(`/api/radar/hidden/${encodeURIComponent(btn.dataset.unhideCo)}`, { method: 'DELETE' });
+      toast(`Unhid ${btn.dataset.unhideCo}`);
       loadRadar();
     };
   });
-  grid.querySelectorAll('[data-rj-save]').forEach((b) => {
-    b.onclick = async () => {
-      await api(`/api/radar/jobs/${b.dataset.rjSave}/promote`, { method: 'POST', body: JSON.stringify({ action: 'lead' }) });
-      toast('Saved to Leads!');
-      loadRadar();
-    };
-  });
-  grid.querySelectorAll('[data-rj-skip]').forEach((b) => {
-    b.onclick = async () => {
-      await api(`/api/radar/jobs/${b.dataset.rjSkip}`, { method: 'PATCH', body: JSON.stringify({ triageStatus: 'skipped' }) });
-      loadRadar();
-    };
-  });
-  grid.querySelectorAll('[data-rj-check]').forEach((b) => {
-    b.onclick = async () => {
-      b.textContent = '…';
-      const res = await api(`/api/radar/jobs/${b.dataset.rjCheck}/check-open`, { method: 'POST' });
-      toast(res.message, res.open === false);
-      loadRadar();
-    };
-  });
+}
+
+function renderRadarReader(j) {
+  const pane = $('radarReaderPane');
+  if (!pane) return;
+  if (!j) {
+    pane.innerHTML = '<p class="empty-state">Select a job card to view full details.</p>';
+    return;
+  }
+  const vCls = j.verdict === 'apply' ? 'badge-green' : j.verdict === 'skip' ? 'badge-red' : 'badge-amber';
+  const ageLabel = j.ageDays === null ? '' : (j.ageDays === 0 ? 'Posted today' : `Posted ${j.ageDays}d ago`);
+  pane.innerHTML = `
+    <div class="job-card-head" style="margin-bottom:10px;">
+      <div class="company-avatar" style="background:${avatarColor(j.company)};width:44px;height:44px;font-size:15px;">${esc(companyInitials(j.company))}</div>
+      <div style="min-width:0;flex:1;">
+        <h3 style="margin:0;font-size:18px;">${esc(j.role)}</h3>
+        <div class="hint" style="margin:2px 0 0;"><strong>${esc(j.company)}</strong>${j.location ? ` · ${esc(j.location)}` : ''}${j.department ? ` · ${esc(j.department)}` : ''}</div>
+      </div>
+      <div class="job-fit-pill">
+        <div class="fit-big" style="font-size:20px;color:var(${j.verdict === 'apply' ? '--green' : j.verdict === 'skip' ? '--red' : '--amber'});">${j.fitScore}%</div>
+        <div class="fit-sub">${'★'.repeat(j.fitRating)}${'☆'.repeat(5 - j.fitRating)}</div>
+      </div>
+    </div>
+    <div class="job-pills" style="margin-bottom:12px;">
+      <span class="badge ${vCls}">${esc(j.verdict.toUpperCase())}</span>
+      ${j.workMode ? `<span class="badge badge-blue">${esc(j.workMode)}</span>` : ''}
+      ${j.salaryRange ? `<span class="badge badge-green">${esc(j.salaryRange)}</span>` : ''}
+      ${ageLabel ? `<span class="badge">${esc(ageLabel)}</span>` : ''}
+      <span class="badge">${esc(j.ats)}</span>
+      ${j.isOpen === true ? '<span class="badge badge-green">Live</span>' : j.isOpen === false ? '<span class="badge badge-red">Closed</span>' : ''}
+    </div>
+    <div class="btn-row" style="margin-bottom:8px;flex-wrap:wrap;">
+      <button type="button" class="btn btn-sm btn-primary" id="rrTailor">Tailor CV in Studio</button>
+      <button type="button" class="btn btn-sm btn-secondary" id="rrApply">Mark Applied</button>
+      <button type="button" class="btn btn-sm btn-secondary" id="rrSave">${j.triageStatus === 'saved' ? 'Saved ★' : 'Save Lead'}</button>
+      <a class="btn btn-sm btn-secondary" href="${esc(j.url)}" target="_blank" rel="noopener">Open Original ↗</a>
+      <button type="button" class="btn btn-sm btn-ghost" id="rrCheck">Check Live</button>
+      <button type="button" class="btn btn-sm btn-ghost" id="rrSkip">Skip</button>
+      <button type="button" class="btn btn-sm btn-ghost" id="rrHide" title="Hide all jobs from ${esc(j.company)}">Hide Co.</button>
+    </div>
+    <div class="reader-jd">${j.jobDescription ? esc(j.jobDescription) : '<span class="hint">No description snippet returned by the ATS board — click Open Original to read the full posting.</span>'}</div>`;
+
+  $('rrTailor').onclick = () => {
+    switchView('studio'); switchStudioTab('generate');
+    $('stJobUrl').value = j.url || '';
+    $('stTargetRole').value = j.role || '';
+    $('stJd').value = j.jobDescription || '';
+    toast(`Loaded ${j.company} — ${j.role} into CV Studio!`);
+  };
+  $('rrApply').onclick = async () => {
+    await api(`/api/radar/jobs/${j.id}/promote`, { method: 'POST', body: JSON.stringify({ action: 'apply' }) });
+    toast('Promoted to Applied & auto-scored!');
+    loadRadar();
+  };
+  $('rrSave').onclick = async () => {
+    await api(`/api/radar/jobs/${j.id}/promote`, { method: 'POST', body: JSON.stringify({ action: 'lead' }) });
+    toast('Saved to Leads!');
+    loadRadar();
+  };
+  $('rrSkip').onclick = async () => {
+    await api(`/api/radar/jobs/${j.id}`, { method: 'PATCH', body: JSON.stringify({ triageStatus: 'skipped' }) });
+    toast(`Skipped ${j.role}`);
+    loadRadar();
+  };
+  $('rrHide').onclick = async () => {
+    await api('/api/radar/hidden', { method: 'POST', body: JSON.stringify({ company: j.company }) });
+    toast(`Hidden all jobs from ${j.company} (unhide anytime in Filters)`);
+    loadRadar();
+  };
+  $('rrCheck').onclick = async () => {
+    $('rrCheck').textContent = 'Checking…';
+    const res = await api(`/api/radar/jobs/${j.id}/check-open`, { method: 'POST' });
+    toast(res.message, res.open === false);
+    loadRadar();
+  };
 }
 
 function openRadarCompaniesModal() {
@@ -2899,12 +2971,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     state.radarFilters.triageStatus = $('rfStatus').value;
     state.radarFilters.minScore = Number($('rfMinScore').value) || 0;
     state.radarFilters.maxAgeDays = Number($('rfMaxAge').value) || 0;
+    state.radarFilters.minSalary = Number($('rfMinSalary').value) || 0;
+    state.radarFilters.exclude = $('rfExclude').value.trim();
     state.radarFilters.sort = $('rfSort').value;
     $('filterDrawer').classList.add('hidden');
     loadRadar();
   };
   $('btnResetRadarFilters').onclick = () => {
-    state.radarFilters = { q: '', verdict: 'all', workMode: 'all', ats: 'all', triageStatus: '', minScore: 0, maxAgeDays: 0, sort: 'fit_desc' };
+    state.radarFilters = { q: '', verdict: 'all', workMode: 'all', ats: 'all', triageStatus: '', minScore: 0, maxAgeDays: 0, minSalary: 0, exclude: '', sort: 'fit_desc' };
     $('radarSearchInput').value = '';
     $('rfVerdict').value = 'all';
     $('rfWorkMode').value = 'all';
@@ -2913,6 +2987,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     $('rfMinScore').value = '0';
     $('rfMinScoreLabel').textContent = '0%';
     $('rfMaxAge').value = '0';
+    $('rfMinSalary').value = '';
+    $('rfExclude').value = '';
     $('rfSort').value = 'fit_desc';
     $('filterDrawer').classList.add('hidden');
     loadRadar();
