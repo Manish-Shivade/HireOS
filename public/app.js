@@ -2121,12 +2121,41 @@ function collectEditorProfile() {
 
 function renderEditorMeta(report, warnings) {
   if (report) {
+    let words;
+    try {
+      const p = collectEditorProfile();
+      const flat = [
+        p.name, p.headline, p.summary,
+        ...(p.skills || []).map((s) => `${s.label} ${s.details}`),
+        ...(p.experience || []).flatMap((e) => [e.company, e.position, e.summary, ...(e.highlights || [])]),
+        ...(p.projects || []).flatMap((x) => [x.name, x.summary, ...(x.highlights || [])]),
+        ...(p.certifications || []),
+      ].filter(Boolean).join(' ');
+      words = flat.trim() ? flat.trim().split(/\s+/).length : 0;
+    } catch { words = 0; }
+    const estPages = report.estimated_pages || Math.max(0.4, Math.round((words / 520) * 100) / 100);
+    const fillPct = Math.min(100, Math.round((estPages / 2) * 100));
+    const isNearSpill = estPages > 1.0 && estPages <= 1.28;
+    const isTooLong = estPages > 2.05;
+    const barColor = isTooLong ? 'var(--red)' : isNearSpill ? 'var(--amber)' : 'var(--green)';
+    const fitTip = isTooLong
+      ? 'Over 2 pages — trim older bullets to keep recruiters reading.'
+      : isNearSpill
+        ? 'Spills just past 1 page — trimming 2–3 bullets gives a crisp 1-page CV!'
+        : estPages <= 1.0
+          ? 'Clean 1-page fit ✓'
+          : 'Balanced 2-page fit ✓';
+
     $('edAtsSummary').innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;">
         <strong>ATS Score: ${report.overall_score}% (Keywords: ${report.keyword_match_pct}%)</strong>
-        <span class="hint" style="margin:0;">~${report.estimated_pages || 1} page(s)</span>
+        <span class="hint" style="margin:0;">${words} words · ~${estPages} page(s)</span>
       </div>
-      <div class="kw-chips">
+      <div class="page-fit-wrap">
+        <div class="page-fit-label"><span>Page-Fit Meter (1p / 2p target)</span><strong style="color:${barColor};">${fitTip}</strong></div>
+        <div class="page-fit-track"><div class="page-fit-fill" style="width:${fillPct}%;background:${barColor};"></div></div>
+      </div>
+      <div class="kw-chips" style="margin-top:8px;">
         ${(report.matched_keywords || []).slice(0, 12).map((k) => `<span class="kw hit">${esc(k)}</span>`).join('')}
         ${(report.missing_keywords || []).slice(0, 8).map((k) => `<span class="kw miss">${esc(k)}</span>`).join('')}
       </div>`;
@@ -2685,6 +2714,98 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
   });
   $('btnRefreshOfferBrief').onclick = () => loadInsights();
+  $('btnEdDiff').onclick = () => {
+    if (!state.activeVariant || !state.masterProfile) {
+      toast('Open a CV variant first.', true);
+      return;
+    }
+    const master = state.masterProfile.data || {};
+    const cur = collectEditorProfile();
+    const flattenSkills = (p) => new Set(
+      (p.skills || [])
+        .flatMap((g) => String(g.details || '').split(/[,;]+/))
+        .map((s) => s.trim())
+        .filter(Boolean)
+    );
+    const mSkills = flattenSkills(master);
+    const cSkills = flattenSkills(cur);
+    const addedSkills = [...cSkills].filter((s) => ![...mSkills].some((m) => m.toLowerCase() === s.toLowerCase()));
+    const removedSkills = [...mSkills].filter((s) => ![...cSkills].some((c) => c.toLowerCase() === s.toLowerCase()));
+
+    const flattenBullets = (p) => new Set([
+      ...(p.experience || []).flatMap((e) => e.highlights || []),
+      ...(p.projects || []).flatMap((x) => x.highlights || []),
+    ].map((b) => String(b).trim()).filter(Boolean));
+    const mBullets = flattenBullets(master);
+    const cBullets = flattenBullets(cur);
+    const addedBullets = [...cBullets].filter((b) => !mBullets.has(b));
+    const removedBullets = [...mBullets].filter((b) => !cBullets.has(b));
+
+    const summaryChanged = String(master.summary || '').trim() !== String(cur.summary || '').trim();
+    const headlineChanged = String(master.headline || '').trim() !== String(cur.headline || '').trim();
+
+    openModal('Before / After Diff vs Master Profile', `
+      <div class="diff-section">
+        <h4>Headline</h4>
+        ${headlineChanged
+          ? `<div class="diff-grid"><div class="diff-col">${esc(master.headline || '(empty)')}</div><div class="diff-col after">${esc(cur.headline || '(empty)')}</div></div>`
+          : '<p class="hint">Unchanged.</p>'}
+      </div>
+      <div class="diff-section">
+        <h4>Summary</h4>
+        ${summaryChanged
+          ? `<div class="diff-grid"><div class="diff-col">${esc(master.summary || '(empty)')}</div><div class="diff-col after">${esc(cur.summary || '(empty)')}</div></div>`
+          : '<p class="hint">Unchanged.</p>'}
+      </div>
+      <div class="diff-section">
+        <h4>Skills Delta</h4>
+        <div class="kw-chips">
+          ${addedSkills.map((s) => `<span class="kw hit">+ ${esc(s)}</span>`).join('')}
+          ${removedSkills.map((s) => `<span class="kw miss">− ${esc(s)}</span>`).join('')}
+          ${!addedSkills.length && !removedSkills.length ? '<span class="hint">Identical skill set.</span>' : ''}
+        </div>
+      </div>
+      <div class="diff-section">
+        <h4>Changed / Rewritten Bullets (${addedBullets.length} new, ${removedBullets.length} replaced)</h4>
+        ${addedBullets.length || removedBullets.length
+          ? `${removedBullets.slice(0, 12).map((b) => `<div class="diff-line-rem">− ${esc(b)}</div>`).join('')}
+             ${addedBullets.slice(0, 12).map((b) => `<div class="diff-line-add">+ ${esc(b)}</div>`).join('')}`
+          : '<p class="hint">All bullets match your Master Profile word-for-word.</p>'}
+      </div>`);
+  };
+
+  $('btnEdAtsView').onclick = async () => {
+    if (!state.activeVariant) {
+      toast('Open a CV variant first.', true);
+      return;
+    }
+    try {
+      const { blob } = await authFetchBlob(`/api/cv/variants/${state.activeVariant.id}/export/txt`);
+      const text = await blob.text();
+      const checks = [
+        ['Email detected', /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(text)],
+        ['Experience header', /experience/i.test(text)],
+        ['Skills header', /skills/i.test(text)],
+        ['Education header', /education/i.test(text)],
+        ['Clean plain text (no tables/HTML tags)', !/<(table|div|span|img)/i.test(text)],
+      ];
+      openModal('Raw ATS Parser View (Workday / Greenhouse Preview)', `
+        <p class="hint">This is the exact plain-text stream an automated ATS parser extracts from your saved variant.</p>
+        <div class="btn-row" style="margin-bottom:8px;flex-wrap:wrap;">
+          ${checks.map(([label, ok]) => `<span class="badge ${ok ? 'badge-green' : 'badge-amber'}">${ok ? '✓' : '!'} ${esc(label)}</span>`).join('')}
+        </div>
+        <pre class="ats-raw-pre" id="atsRawText">${esc(text)}</pre>
+        <div class="btn-row" style="margin-top:10px;">
+          <button type="button" class="btn btn-primary btn-sm" id="btnCopyAtsRaw">Copy Plain Text</button>
+        </div>`, () => {
+        $('btnCopyAtsRaw').onclick = async () => {
+          await navigator.clipboard.writeText(text).catch(() => {});
+          toast('Copied ATS plain text!');
+        };
+      });
+    } catch (err) { toast(err.message, true); }
+  };
+
   $('btnEdHumanize').onclick = async () => {
     if (!state.activeVariant) return;
     const btn = $('btnEdHumanize');
