@@ -28,7 +28,8 @@ const {
 const { renderCvDocxBuffer } = require('./lib/docxExport');
 const { buildPortalSearchUrl, runPortalChatSearch } = require('./lib/portalSearch');
 const { parseResumeUpload } = require('./lib/resumeParser');
-const { importJobFromUrl, isBlockedHost } = require('./lib/jobImporter');
+const { importJobFromUrl } = require('./lib/jobImporter');
+const { resolveAndValidatePublicUrl, safeFetch } = require('./lib/ssrf');
 const { scanRadarCompanies, checkJobLiveness, computeFitScore } = require('./lib/atsRadar');
 const { humanizeProfileSmart, computeHumanScore } = require('./lib/humanizer');
 const {
@@ -98,7 +99,8 @@ function createApp(options = {}) {
   const logger = options.logger || createLogger();
   const authToken = (options.authToken !== undefined ? options.authToken : process.env.HIREOS_TOKEN || '').trim();
   const app = express();
-  app.set('trust proxy', 1);
+  // Trust only private/loopback reverse proxies (prevents spoofed X-Forwarded-For bypass on direct exposure)
+  app.set('trust proxy', process.env.TRUST_PROXY || 'loopback, linklocal, uniquelocal');
 
   const metrics = {
     startedAt: new Date().toISOString(),
@@ -150,7 +152,15 @@ function createApp(options = {}) {
     next();
   });
 
-  // General API rate limit (300 req/min/IP)
+  // Bounded rate-limit buckets (prevents memory blowup from spoofed IPs) + persisted daily AI quota
+  const MAX_LIMITER_KEYS = 2000;
+  function rememberHit(map, key, list) {
+    if (map.has(key)) map.delete(key);
+    map.set(key, list);
+    if (map.size > MAX_LIMITER_KEYS) {
+      map.delete(map.keys().next().value);
+    }
+  }
   const generalHits = new Map();
   let lastGeneralPrune = Date.now();
   app.use('/api', (req, res, next) => {
@@ -171,7 +181,7 @@ function createApp(options = {}) {
       return res.status(429).json({ error: 'Too many requests — slow down briefly.' });
     }
     list.push(now);
-    generalHits.set(key, list);
+    rememberHit(generalHits, key, list);
     return next();
   });
 
@@ -182,7 +192,6 @@ function createApp(options = {}) {
     const now = Date.now();
     const windowMs = 60_000;
     const maxReq = Number(process.env.AI_RATE_LIMIT_PER_MIN || 30);
-    // Periodically prune stale IP entries so aiHits cannot grow unbounded
     if (now - lastPrune > windowMs * 2) {
       lastPrune = now;
       for (const [k, times] of aiHits.entries()) {
@@ -195,8 +204,18 @@ function createApp(options = {}) {
     if (list.length >= maxReq) {
       return res.status(429).json({ error: 'Rate limit exceeded for AI actions — wait a minute and retry.' });
     }
+    const dailyCap = Number(process.env.AI_DAILY_LIMIT || 500);
+    if (dailyCap > 0) {
+      const today = new Date().toISOString().slice(0, 10);
+      const usage = store.getMeta('ai_daily_usage', { date: today, count: 0 });
+      const curCount = usage && usage.date === today ? Number(usage.count) || 0 : 0;
+      if (curCount >= dailyCap) {
+        return res.status(429).json({ error: `Daily AI/action quota reached (${dailyCap}/day). Raise AI_DAILY_LIMIT if intended.` });
+      }
+      store.setMeta('ai_daily_usage', { date: today, count: curCount + 1 });
+    }
     list.push(now);
-    aiHits.set(key, list);
+    rememberHit(aiHits, key, list);
     return next();
   }
 
@@ -769,32 +788,25 @@ function createApp(options = {}) {
   function getWebhookConfig() {
     return store.getMeta('webhooks_config', { url: '', events: ['interview', 'offer', 'status_change'] });
   }
-  function validatePublicWebhookUrl(rawUrl) {
+  async function validatePublicWebhookUrl(rawUrl) {
     const trimmed = String(rawUrl || '').trim();
     if (!trimmed) return { ok: true, url: '' };
-    let parsed;
     try {
-      parsed = new URL(trimmed);
-    } catch {
-      return { ok: false, error: 'Invalid webhook URL' };
+      const { parsed } = await resolveAndValidatePublicUrl(trimmed, { allowHttp: true });
+      return { ok: true, url: parsed.toString() };
+    } catch (err) {
+      return { ok: false, error: err.message || 'Webhook URL blocked' };
     }
-    if (!['http:', 'https:'].includes(parsed.protocol)) {
-      return { ok: false, error: 'Webhook URL must use http:// or https://' };
-    }
-    if (isBlockedHost(parsed.hostname)) {
-      return { ok: false, error: 'Webhook URL cannot target localhost or private IP ranges' };
-    }
-    return { ok: true, url: parsed.toString() };
   }
   async function dispatchWebhook(event, payload) {
     try {
       const cfg = getWebhookConfig();
       if (!cfg.url || !(cfg.events || []).includes(event)) return;
-      await fetch(cfg.url, {
+      await safeFetch(cfg.url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'User-Agent': 'HireOS-Webhook/3.0' },
+        timeoutMs: 4000,
+        headers: { 'Content-Type': 'application/json', 'User-Agent': 'HireOS-Webhook/3.1' },
         body: JSON.stringify({ event, timestamp: new Date().toISOString(), app: 'HireOS', data: payload }),
-        signal: AbortSignal.timeout(4000),
       });
     } catch (err) {
       logger.warn({ err: err.message, event }, 'Webhook delivery failed');
@@ -805,9 +817,9 @@ function createApp(options = {}) {
     res.json({ ...getWebhookConfig(), availableEvents: WEBHOOK_EVENTS });
   });
 
-  app.put('/api/webhooks', (req, res) => {
+  app.put('/api/webhooks', async (req, res) => {
     const body = req.body || {};
-    const check = validatePublicWebhookUrl(body.url);
+    const check = await validatePublicWebhookUrl(body.url);
     if (!check.ok) return res.status(400).json({ error: check.error });
     const events = Array.isArray(body.events)
       ? body.events.filter((e) => WEBHOOK_EVENTS.includes(e))
@@ -820,14 +832,14 @@ function createApp(options = {}) {
   app.post('/api/webhooks/test', async (req, res) => {
     const cfg = getWebhookConfig();
     if (!cfg.url) return res.status(400).json({ error: 'No webhook URL configured' });
-    const check = validatePublicWebhookUrl(cfg.url);
+    const check = await validatePublicWebhookUrl(cfg.url);
     if (!check.ok) return res.status(400).json({ error: check.error });
     try {
-      const r = await fetch(check.url, {
+      const r = await safeFetch(check.url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'User-Agent': 'HireOS-Webhook/3.0' },
+        timeoutMs: 5000,
+        headers: { 'Content-Type': 'application/json', 'User-Agent': 'HireOS-Webhook/3.1' },
         body: JSON.stringify({ event: 'test', timestamp: new Date().toISOString(), app: 'HireOS', text: 'HireOS test webhook connected!' }),
-        signal: AbortSignal.timeout(5000),
       });
       return res.json({ ok: r.ok, status: r.status });
     } catch (err) {
@@ -1099,9 +1111,9 @@ function createApp(options = {}) {
       `DTSTAMP:${formatIcsDate(new Date().toISOString())}`,
       `DTSTART:${start}`,
       `DTEND:${end}`,
-      `SUMMARY:${summary.replace(/[\r\n]/g, ' ')}`,
-      `DESCRIPTION:${desc.replace(/[\r\n]/g, '\\n')}`,
-      iv.meetingUrl ? `URL:${iv.meetingUrl}` : '',
+      `SUMMARY:${summary.replace(/[\r\n]+/g, ' ')}`,
+      `DESCRIPTION:${desc.replace(/[\r\n]+/g, '\\n')}`,
+      iv.meetingUrl ? `URL:${String(iv.meetingUrl).replace(/[\r\n]+/g, '')}` : '',
       'END:VEVENT',
       'END:VCALENDAR',
     ].filter(Boolean).join('\r\n');
@@ -2101,6 +2113,9 @@ function createApp(options = {}) {
     try {
       const replace = Boolean(req.body && req.body.replace);
       const dryRun = Boolean(req.body && req.body.dryRun) || req.query.dryRun === 'true';
+      if (replace && !dryRun && !(req.body && req.body.confirm === 'DELETE_ALL_DATA')) {
+        return res.status(400).json({ error: 'replace:true wipes existing data — pass confirm: "DELETE_ALL_DATA" or use dryRun:true first.' });
+      }
       const payload = (req.body && req.body.data) || req.body;
       const counts = store.importAll(payload, { replace, dryRun });
       return res.json({ ok: true, counts, dryRun });
@@ -2164,13 +2179,18 @@ function createApp(options = {}) {
 }
 
 if (require.main === module) {
+  const isProd = (process.env.NODE_ENV || '') === 'production';
+  const hasToken = Boolean((process.env.HIREOS_TOKEN || '').trim());
+  const allowOpen = process.env.ALLOW_OPEN_MODE === 'true';
+  if (isProd && !hasToken && !allowOpen) {
+    console.error('FATAL: Refusing to start in NODE_ENV=production without HIREOS_TOKEN. Set HIREOS_TOKEN (e.g. openssl rand -hex 32) or ALLOW_OPEN_MODE=true for isolated private testing.');
+    process.exit(1);
+  }
   const PORT = process.env.PORT || 3000;
+  const HOST = process.env.HOST || (isProd || hasToken ? '0.0.0.0' : '127.0.0.1');
   const { app, store, logger, stopTimers } = createApp();
-  const server = app.listen(PORT, '0.0.0.0', () => {
-    logger.info({ port: Number(PORT), version: PKG_VERSION, env: process.env.NODE_ENV || 'development' }, 'HireOS server started');
-    if ((process.env.NODE_ENV || '') === 'production' && !(process.env.HIREOS_TOKEN || '').trim()) {
-      logger.warn('HIREOS_TOKEN is not set in production — anyone reaching this server can read/modify data and use AI keys.');
-    }
+  const server = app.listen(PORT, HOST, () => {
+    logger.info({ host: HOST, port: Number(PORT), version: PKG_VERSION, env: process.env.NODE_ENV || 'development', authRequired: hasToken }, 'HireOS server started');
   });
 
   function shutdown(signal) {

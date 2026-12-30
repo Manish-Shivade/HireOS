@@ -41,6 +41,7 @@ const {
 } = require('../lib/atsRadar');
 const { escapeCsvCell, rowsToCsv, csvToObjects } = require('../lib/csv');
 const { buildOpenApiSpec, renderApiDocsHtml } = require('../lib/openapi');
+const { isBlockedIp, isBlockedHostnameSyntax, resolveAndValidatePublicUrl } = require('../lib/ssrf');
 
 const MASTER = {
   name: 'Jordan Lee',
@@ -283,4 +284,34 @@ test('atsRadar: strips double-escaped Greenhouse HTML and ignores tiny stipend n
     }],
   }, { name: 'Cloudflare', slug: 'cloudflare' });
   assert.ok(withRealSal[0].salaryRange.includes('174,000'));
+});
+
+test('ssrf guard: blocks DNS-resolved loopback/IMDS, IPv6-mapped, CGNAT, and obfuscated IPs', async () => {
+  for (const ip of [
+    '127.0.0.1', '10.0.0.5', '172.16.0.1', '192.168.1.10', '169.254.169.254',
+    '100.64.0.1', '0.0.0.0', '::1', '::ffff:127.0.0.1', 'fe80::1', 'fc00::1',
+  ]) {
+    assert.equal(isBlockedIp(ip), true, `Expected ${ip} to be blocked`);
+  }
+  assert.equal(isBlockedIp('93.184.216.34'), false);
+
+  for (const h of ['localhost', 'foo.localhost', '2130706433', '0x7f000001', '0177.0.0.1', 'svc.internal']) {
+    assert.equal(isBlockedHostnameSyntax(h), true, `Expected ${h} to be blocked`);
+  }
+
+  await assert.rejects(
+    () => resolveAndValidatePublicUrl('http://localtest.me:3300/secret', {
+      lookupFn: async () => [{ address: '127.0.0.1', family: 4 }],
+    }),
+    /private, loopback, link-local/i
+  );
+  await assert.rejects(
+    () => resolveAndValidatePublicUrl('http://evil-dual.example.com/hook', {
+      lookupFn: async () => [
+        { address: '93.184.216.34', family: 4 },
+        { address: '169.254.169.254', family: 4 },
+      ],
+    }),
+    /private, loopback, link-local/i
+  );
 });

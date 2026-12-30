@@ -285,7 +285,9 @@ test('outreach, interview prep, interviews .ics export, contacts, stats funnel, 
     assert.equal(backup.status, 200);
     assert.equal(backup.json.applications.length, 1);
 
-    const imported = await srv.req('POST', '/api/import', { data: backup.json, replace: true });
+    const imported = await srv.req('POST', '/api/import', {
+      data: backup.json, replace: true, confirm: 'DELETE_ALL_DATA',
+    });
     assert.equal(imported.status, 200);
     assert.equal(imported.json.counts.applications, 1);
   } finally {
@@ -442,6 +444,7 @@ test('CV upload parser handles TXT and DOCX roundtrip, and job URL importer pars
 
     const imported = await importJobFromUrl('https://careers.example.com/jobs/123', {
       useAi: false,
+      lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
       fetchFn: async () => ({ ok: true, status: 200, text: async () => mockHtml }),
     });
     assert.equal(imported.company, 'ExampleCorp');
@@ -1148,6 +1151,81 @@ test('public zero-PII /audit tool, /api/public/audit, and radar auto-scan schedu
     const sched = await srv.req('GET', '/api/radar/schedule');
     assert.equal(sched.status, 200);
     assert.equal(typeof sched.json.enabled, 'boolean');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('launch nuke regressions: DNS SSRF webhook block, replace confirm guard, enum check, complete backup round-trip & ICS CRLF strip', async () => {
+  const srv = await startTestServer();
+  try {
+    // 1. SSRF: obfuscated decimal IP & DNS-to-loopback hostname rejected on webhook save
+    const decHook = await srv.req('PUT', '/api/webhooks', { url: 'http://2130706433:3302/hook' });
+    assert.equal(decHook.status, 400);
+    const hexHook = await srv.req('PUT', '/api/webhooks', { url: 'http://0x7f000001:3302/hook' });
+    assert.equal(hexHook.status, 400);
+
+    // 2. import replace:true requires confirm: DELETE_ALL_DATA
+    const createdApp = await srv.req('POST', '/api/applications', {
+      company: 'KeepCo', role: 'Staff SRE', skipScore: true,
+    });
+    await srv.req('PATCH', `/api/applications/${createdApp.json.id}`, {
+      minutesSpent: 47,
+      interviewReality: { actualWorkMode: 'hybrid', notes: 'Onsite twice weekly' },
+    });
+    const unguardedReplace = await srv.req('POST', '/api/import', { replace: true, applications: [] });
+    assert.equal(unguardedReplace.status, 400);
+    const stillThere = await srv.req('GET', '/api/applications');
+    assert.equal(stillThere.json.total, 1);
+
+    // 3. import rejects bogus status enums
+    const bogusStatus = await srv.req('POST', '/api/import', {
+      applications: [{ company: 'BadCo', role: 'SRE', status: '__bogus__' }],
+    });
+    assert.equal(bogusStatus.status, 400);
+
+    // 4. Full backup -> GDPR wipe -> restore round-trip preserves EVERY table & column
+    await srv.req('POST', '/api/autopsies', { question: 'Why pod pending?', topic: 'Kubernetes', confidence: 2 });
+    await srv.req('POST', '/api/radar/hidden', { company: 'SpamCo' });
+    await srv.req('POST', '/api/radar/alerts', { name: 'Remote 80+', workMode: 'remote', minScore: 80 });
+    srv.store.createSavedSearch({ name: 'SRE Remote', queryText: 'sre remote', filters: {} });
+
+    const exp = await srv.req('GET', '/api/export');
+    assert.equal(exp.status, 200);
+    assert.equal(exp.json.schemaVersion, 2);
+    assert.equal(exp.json.autopsies.length, 1);
+    assert.equal(exp.json.hiddenCompanies[0], 'SpamCo');
+    assert.equal(exp.json.radarAlerts.length, 1);
+    assert.equal(exp.json.savedSearches.length, 1);
+
+    const wipe = await srv.req('POST', '/api/data/reset', { confirm: 'DELETE_ALL_DATA' });
+    assert.equal(wipe.status, 200);
+    assert.equal((await srv.req('GET', '/api/autopsies')).json.autopsies.length, 0);
+    assert.equal((await srv.req('GET', '/api/radar/companies')).json.companies.length, 0);
+    assert.equal(srv.store.listSavedSearches().length, 0);
+
+    const restore = await srv.req('POST', '/api/import', {
+      data: exp.json, replace: true, confirm: 'DELETE_ALL_DATA',
+    });
+    assert.equal(restore.status, 200);
+    const restoredApp = (await srv.req('GET', '/api/applications')).json.applications[0];
+    assert.equal(restoredApp.minutesSpent, 47);
+    assert.equal(restoredApp.interviewReality.actualWorkMode, 'hybrid');
+    assert.equal((await srv.req('GET', '/api/autopsies')).json.autopsies.length, 1);
+    assert.deepEqual((await srv.req('GET', '/api/radar/hidden')).json.companies, ['SpamCo']);
+    assert.equal((await srv.req('GET', '/api/radar/alerts')).json.alerts.length, 1);
+    assert.equal(srv.store.listSavedSearches().length, 1);
+
+    // 5. ICS CRLF injection neutralized
+    const iv = await srv.req('POST', '/api/interviews', {
+      applicationId: restoredApp.id,
+      roundName: 'Tech Screen',
+      scheduledAt: '2026-12-31T15:00:00.000Z',
+      meetingUrl: 'https://meet.example.com/abc\r\nSUMMARY:INJECTED',
+    });
+    const ics = await srv.req('GET', `/api/interviews/${iv.json.id}/ics`);
+    assert.equal(ics.status, 200);
+    assert.ok(!ics.text.includes('\r\nSUMMARY:INJECTED'));
   } finally {
     await srv.close();
   }

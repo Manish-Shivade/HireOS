@@ -29,6 +29,16 @@ if command -v node >/dev/null 2>&1; then
     fi
 fi
 
+gen_token() {
+    if command -v openssl >/dev/null 2>&1; then
+        openssl rand -hex 32
+    elif command -v node >/dev/null 2>&1; then
+        node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+    else
+        head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'
+    fi
+}
+
 if [[ ! -f "$SCRIPT_DIR/.env" ]]; then
     if [[ -f "$SCRIPT_DIR/.env.example" ]]; then
         echo -e "${YELLOW}📝 No .env found — copying .env.example to .env.${NC}"
@@ -38,10 +48,22 @@ if [[ ! -f "$SCRIPT_DIR/.env" ]]; then
         cat > "$SCRIPT_DIR/.env" << 'ENV'
 NODE_ENV=production
 PORT=3000
-ANTHROPIC_API_KEY=
-ANTHROPIC_MODEL=claude-sonnet-5
+HIREOS_TOKEN=
+GEMINI_API_KEY=
 ENV
     fi
 fi
 
-echo -e "${GREEN}✅ Setup complete. Edit .env if needed, then run ./deploy.sh.${NC}"
+# Fail-closed: always ensure HIREOS_TOKEN is populated with a strong random secret
+CURRENT_TOKEN="$(grep -E '^HIREOS_TOKEN=' "$SCRIPT_DIR/.env" | head -n 1 | cut -d= -f2- || true)"
+if [[ -z "${CURRENT_TOKEN// /}" ]]; then
+    NEW_TOKEN="$(gen_token)"
+    if grep -q '^HIREOS_TOKEN=' "$SCRIPT_DIR/.env"; then
+        sed -i.bak "s/^HIREOS_TOKEN=.*/HIREOS_TOKEN=${NEW_TOKEN}/" "$SCRIPT_DIR/.env" && rm -f "$SCRIPT_DIR/.env.bak"
+    else
+        echo "HIREOS_TOKEN=${NEW_TOKEN}" >> "$SCRIPT_DIR/.env"
+    fi
+    echo -e "${GREEN}🔐 Generated strong HIREOS_TOKEN and saved it to .env (keep this secret!).${NC}"
+fi
+
+echo -e "${GREEN}✅ Setup complete. Review .env if needed, then run ./deploy.sh.${NC}"
